@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { anchorCommand, computeRadar, factorIndex, vrs } from '../app.js';
+import { anchorCommand, computeRadar, computeViewRadar, factorIndex, vrs } from '../app.js';
 
 const closeTo = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-10,
   `expected ${expected}, got ${actual}`);
@@ -85,4 +85,39 @@ test('Copy anchor floors Rome wall time to a half-hour across date and DST chang
   assert.equal(anchorCommand(seconds('2026-07-12T10:59:59Z')), '/anchor 07-12 12:30');
   assert.equal(anchorCommand(seconds('2026-03-29T01:15:00Z')), '/anchor 03-29 03:00');
   assert.equal(anchorCommand(seconds('2026-10-25T01:45:00Z')), '/anchor 10-25 02:30');
+});
+
+test('Window rebase selects the visible left bar and its latest available factor slot', () => {
+  const snapshot = {
+    ...data,
+    ts: [900, 1800, 2700, 3600, 4500],
+    factor_ts: [0, 3600],
+    coins: {
+      BTC: meta([100, 103, 105, 107, 110], { s_tot: [.08, .3] }),
+      ALT: meta([100, 110, 115, 120, 125]),
+    },
+  };
+  const expected = {
+    raw: (125 / 115 - 1) * 100,
+    vol: Math.log(125 / 115) / .2,
+    beta: (Math.log(125 / 115) - 1.5 * Math.log(110 / 105)) / .1,
+  };
+  for (const mode of Object.keys(expected)) {
+    const window = computeViewRadar(snapshot, 0, 2, mode, 'window');
+    assert.equal(window.i0, 2);
+    closeTo(coin(window).curve[0], 0);
+    closeTo(coin(window).endVal, expected[mode]);
+    assert.ok(coin(window).curve.every(Number.isFinite));
+    assert.deepEqual(computeViewRadar(snapshot, 0, 2, mode, 'anchor'), computeRadar(snapshot, 0, mode));
+  }
+  const exact = computeViewRadar(snapshot, 0, 3, 'vol', 'window');
+  closeTo(coin(exact).endVal, Math.log(125 / 120) / .4);
+  const noPriorSlot = computeViewRadar({ ...snapshot, factor_ts: [3000, 3600] }, 0, 2, 'beta', 'window');
+  assert.equal(coin(noPriorSlot).curve, null);
+});
+
+test('Copy anchor stays yearless and floors a quarter-hour Rome candle', () => {
+  const command = anchorCommand(Date.parse('2026-07-12T10:45:00Z') / 1000);
+  assert.match(command, /^\/anchor \d{2}-\d{2} \d{2}:(00|30)$/);
+  assert.equal(command, '/anchor 07-12 12:30');
 });
