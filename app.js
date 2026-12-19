@@ -3,9 +3,23 @@ const ROME = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
-const GROUP_COLORS = {
-  TL_L1: '#79c7ff', TR_DEFI: '#87e9ca', BL_INFRA: '#c9a7ff', BR_MEME: '#ffac84',
+export const GROUPS = {
+  AI: ['AIXBT', 'FIL', 'GRASS', 'KAITO', 'RENDER', 'TAO', 'VIRTUAL', 'WLD'],
+  Memes: ['BONK', 'DOGE', 'FARTCOIN', 'FLOKI', 'MOODENG', 'PENGU', 'PEPE', 'PNUT', 'PUMP', 'SHIB', 'TRUMP', 'WIF'],
+  DeFi: ['AAVE', 'CRV', 'ENA', 'ETHFI', 'JTO', 'JUP', 'LDO', 'ONDO', 'PENDLE', 'UNI'],
+  L1: ['ADA', 'ALGO', 'APT', 'ATOM', 'AVAX', 'BNB', 'DOT', 'HBAR', 'ICP', 'MON', 'NEAR', 'S', 'SOL', 'SUI'],
+  L2: ['ARB', 'LINK', 'OP', 'POL', 'STX', 'TIA', 'ZRO'],
+  Perps: ['ASTER', 'HYPE', 'INJ', 'LIT'],
+  PoW: ['BCH', 'ETC', 'LTC', 'ZEC'],
+  Pay: ['XLM', 'XPL', 'XRP'],
 };
+const groupBySymbol = new Map(Object.entries(GROUPS).flatMap(([name, coins]) => coins.map(coin => [coin, name])));
+export const groupOf = coin => groupBySymbol.get(coin) ?? 'Other';
+const LEADERS = ['#00e676', '#26a69a', '#4dd0e1', '#80cbc4', '#a5d6a7', '#38dba9', '#77efbb', '#48b9b0'];
+const LAGGARDS = ['#ff5252', '#ff7043', '#ff8a65', '#ef9a9a', '#ffab91', '#ff657f', '#ff9966', '#ffb2b9'];
+const DISTINCT = ['#55c4ff', '#ff9e54', '#40dc9a', '#dd93ff', '#ff6988', '#b4dd58', '#8e9fff', '#51e1da'];
+const GOLD = '#ffd54f';
+const PEER = 'rgba(148,163,184,0.12)';
 const positive = value => Number.isFinite(value) && value > 0;
 const rawReturn = (end, start) => positive(end) && positive(start) ? (end / start - 1) * 100 : null;
 
@@ -41,13 +55,19 @@ export function anchorCommand(timestamp) {
   return `/anchor ${romeTime(timestamp, true)}`;
 }
 
-export function computeRadar(data, i0, mode, { sector = 'all', hideThin = true } = {}) {
-  const { ts, factor_ts, groups, coins } = data;
+export function botViewport({ ts, anchor }) {
+  const end = ts.length - 1;
+  return { start: atOrBefore(ts, Number.isFinite(anchor.ts) ? anchor.ts : ts[end] - DAY), end };
+}
+
+export function computeRadar(data, i0, mode, {
+  last = data.ts.length - 1, group = 'All', pinned = new Set(), count = 5,
+} = {}) {
+  const { ts, factor_ts, coins } = data;
   const k = factorIndex(factor_ts, ts[i0]);
   const lagged = factor_ts[k] <= ts[i0];
-  const last = ts.length - 1;
   const btc = coins.BTC.closes;
-  const btcLog = mode === 'beta' ? new Float64Array(ts.length - i0) : null;
+  const btcLog = mode === 'beta' ? new Float64Array(last - i0 + 1) : null;
   if (btcLog) {
     for (let i = i0; i <= last; i++) {
       btcLog[i - i0] = positive(btc[i]) && positive(btc[i0]) ? Math.log(btc[i] / btc[i0]) : NaN;
@@ -56,10 +76,10 @@ export function computeRadar(data, i0, mode, { sector = 'all', hideThin = true }
 
   const rows = [];
   let benchmark = null;
-  const members = sector === 'all' ? null : new Set(groups[sector]);
   for (const [coin, meta] of Object.entries(coins)) {
-    if (coin !== 'BTC' && ((members && !members.has(coin)) || (hideThin && meta.thin))) continue;
-    if (coin === 'BTC' && mode === 'beta') continue;
+    if (coin === 'BTC') {
+      if (mode === 'beta') continue;
+    } else if (group !== 'All' && (group === 'Pinned' ? !pinned.has(coin) : groupOf(coin) !== group)) continue;
     const c = meta.closes;
     const start = c[i0];
     const beta = lagged ? meta.beta[k] : null;
@@ -70,7 +90,7 @@ export function computeRadar(data, i0, mode, { sector = 'all', hideThin = true }
     const raw = rawReturn(c[last], start);
     let curve = null;
     if (positive(start) && (mode === 'raw' || !stale)) {
-      curve = new Float64Array(ts.length - i0);
+      curve = new Float64Array(last - i0 + 1);
       for (let i = i0; i <= last; i++) {
         const j = i - i0;
         if (!positive(c[i])) curve[j] = NaN;
@@ -90,18 +110,42 @@ export function computeRadar(data, i0, mode, { sector = 'all', hideThin = true }
   }
   const ranked = rows.filter(row => row.endVal !== null && (mode === 'raw' || !row.stale))
     .sort((a, b) => b.endVal - a.endVal || a.coin.localeCompare(b.coin));
-  return { rows, benchmark, top: ranked.slice(0, 5), bottom: ranked.slice(-5).reverse(), i0 };
+  return { rows, benchmark, top: ranked.slice(0, count), bottom: ranked.slice(-count).reverse(), i0 };
+}
+
+export function chartSeries(result, group, pinned, focus) {
+  const { rows, top, bottom, i0 } = result;
+  const small = group !== 'All' && rows.length <= 8;
+  return rows.map((row, index) => {
+    const leader = top.indexOf(row);
+    const laggard = bottom.indexOf(row);
+    const selected = row.coin === focus;
+    const pin = group !== 'Pinned' && pinned.has(row.coin);
+    let color = PEER;
+    if (small) color = DISTINCT[index];
+    else if (leader >= 0 && (laggard < 0 || leader <= laggard)) color = LEADERS[leader];
+    else if (laggard >= 0) color = LAGGARDS[laggard];
+    if (pin && !small) color = GOLD;
+    if (selected && color === PEER) color = '#91baff';
+    const priority = selected ? 4 : pin ? 3 : color !== PEER ? 2 : 0;
+    return { ...row, valueAt: i => row.curve?.[i - i0], color, priority, selected };
+  }).filter(row => row.curve).sort((a, b) => a.priority - b.priority);
+}
+
+export function validCandle(bar) {
+  if (!Array.isArray(bar) || bar.length !== 4 || !bar.every(positive)) return false;
+  const [open, high, low, close] = bar;
+  return low <= Math.min(open, close) && high >= Math.max(open, close);
 }
 
 export function validate(data) {
-  const { ts, btc_ohlc, factor_ts, groups, coins } = data;
+  const { ts, btc_ohlc, factor_ts, coins } = data;
   if (data.schema_version !== 1 || !Number.isFinite(data.generated_at_s) || !data.anchor ||
       !Array.isArray(ts) || !ts.length || !ts.every((t, i) => Number.isFinite(t) && (!i || t - ts[i - 1] === 900)) ||
-      !Array.isArray(btc_ohlc) || btc_ohlc.length !== ts.length ||
-      !btc_ohlc.every(bar => bar.length === 4 && bar.every(positive)) ||
+      (btc_ohlc !== undefined && (!Array.isArray(btc_ohlc) || btc_ohlc.length !== ts.length ||
+        !btc_ohlc.every(validCandle))) ||
       !Array.isArray(factor_ts) || !factor_ts.length ||
       !factor_ts.every((t, i) => Number.isFinite(t) && (!i || t > factor_ts[i - 1])) ||
-      !groups || !Object.keys(GROUP_COLORS).every(key => Array.isArray(groups[key])) ||
       !coins?.BTC || !Object.values(coins).every(row => row.closes?.length === ts.length &&
         ['beta', 's_tot', 's_res'].every(key => row[key]?.length === factor_ts.length) &&
         Array.isArray(row.badges) && row.derivs)) {
@@ -111,18 +155,8 @@ export function validate(data) {
 }
 
 const fmt = (n, digits = 2) => Number.isFinite(n) ? n.toFixed(digits) : '—';
-const escape = input => String(input).replace(/[&<>"']/g, char => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-}[char]));
-
-function coinColor(row) {
-  let hue = 0;
-  for (const letter of row.coin) hue = (hue * 31 + letter.charCodeAt(0)) % 360;
-  return `hsl(${hue} 79% 70%)`;
-}
-
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-const MIN_SPAN = 4;
+const MIN_SPAN = 1;
 const BTC_COLOR = '#63c9ff';
 const AXIS_FONT = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
 const dollars = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
@@ -131,8 +165,34 @@ const shortRome = timestamp => romeTime(timestamp, false).slice(5);
 const signed = (value, digits, unit = '') => Number.isFinite(value)
   ? (value > 0 ? '+' : '') + value.toFixed(digits) + unit : '—';
 
-export function computeViewRadar(data, anchorIdx, viewStartIdx, mode, rebase, options) {
-  return computeRadar(data, rebase === 'window' ? viewStartIdx : anchorIdx, mode, options);
+export function priceBounds(bars, prices, start, end) {
+  let min = Infinity, max = -Infinity;
+  for (let i = start; i <= end; i++) {
+    const low = bars ? bars[i][2] : prices[i];
+    const high = bars ? bars[i][1] : prices[i];
+    if (!positive(low) || !positive(high)) continue;
+    min = Math.min(min, low);
+    max = Math.max(max, high);
+  }
+  return paddedBounds(min, max);
+}
+
+function paddedBounds(min, max) {
+  if (!Number.isFinite(min)) return { min: -1, max: 1 };
+  const padding = (max - min || Math.max(Math.abs(min) * .001, 1)) * .06;
+  return { min: min - padding, max: max + padding };
+}
+
+function altBounds(series) {
+  let min = 0, max = 0;
+  for (const { curve } of series) {
+    for (const value of curve) {
+      if (!Number.isFinite(value)) continue;
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    }
+  }
+  return paddedBounds(min, max);
 }
 
 function surface(canvas) {
@@ -154,7 +214,7 @@ function surface(canvas) {
 }
 
 function plotBounds(width) {
-  return { left: 8, right: Math.max(9, width - 106) };
+  return { left: 8, right: Math.max(9, width - 108) };
 }
 
 function line(ctx, x1, y1, x2, y2, color, dash = []) {
@@ -184,146 +244,185 @@ function trace(ctx, start, end, valueAt, x, y) {
 
 function badge(ctx, text, x, y, width, background, color) {
   ctx.fillStyle = background;
-  ctx.fillRect(x, y - 7, width, 14);
+  ctx.beginPath();
+  ctx.roundRect(x, y - 9, width, 18, 5);
+  ctx.fill();
   ctx.textAlign = 'center';
   ctx.fillStyle = color;
-  ctx.fillText(text, x + width / 2, y, width - 4);
+  ctx.fillText(text, x + width / 2, y + .5, width - 6);
+}
+
+export function placeLabels(series, y, top, bottom) {
+  const gap = 21;
+  const capacity = Math.max(0, Math.floor((bottom - top) / gap) + 1);
+  const labels = series.filter(row => row.priority && Number.isFinite(row.endVal))
+    .sort((a, b) => b.priority - a.priority || Math.abs(b.endVal) - Math.abs(a.endVal))
+    .slice(0, capacity).map(row => ({ row, target: y(row.endVal) })).sort((a, b) => a.target - b.target);
+  let next = top;
+  for (const [i, label] of labels.entries()) {
+    label.position = clamp(label.target, next, bottom - (labels.length - 1 - i) * gap);
+    next = label.position + gap;
+  }
+  return labels;
+}
+
+function drawCandles(ctx, bars, start, end, x, y, pitch) {
+  const scale = ctx.getTransform().a;
+  const pixel = 1 / scale;
+  const body = Math.max(1, Math.round(Math.min(16, pitch * .76) * scale)) * pixel;
+  const snap = n => Math.round(n * scale) * pixel;
+  for (let i = start; i <= end; i++) {
+    const [open, high, low, close] = bars[i];
+    const center = snap(x(i));
+    ctx.fillStyle = close >= open ? '#26a69a' : '#ef5350';
+    ctx.globalAlpha = .8;
+    ctx.fillRect(center, snap(y(high)), pixel, Math.max(pixel, snap(y(low)) - snap(y(high))));
+    ctx.globalAlpha = 1;
+    const a = snap(y(open)), b = snap(y(close));
+    ctx.fillRect(snap(center - (body - pixel) / 2), Math.min(a, b), body, Math.max(pixel, Math.abs(b - a)));
+  }
 }
 
 function drawPane(canvas, isBtc, view) {
   const target = surface(canvas);
   if (!target) return;
   const { ctx, width, height } = target;
-  const { data, btcPrices, start, end, anchor, cursor, mode, series } = view;
+  const { data, btcPrices, start, end, cursor, mode, series, focused } = view;
   const { left, right } = plotBounds(width);
-  const top = 14;
-  const bottom = Math.max(top + 1, height - (isBtc ? 20 : 10));
-  const x = i => left + (i - start) / Math.max(1, end - start) * (right - left);
-  const prices = btcPrices;
-  let min = Infinity;
-  let max = -Infinity;
-  const values = isBtc ? [i => prices[i]] : series.map(row => row.valueAt);
-  for (const valueAt of values) {
-    for (let i = start; i <= end; i++) {
-      const value = valueAt(i);
-      if (!Number.isFinite(value)) continue;
-      min = Math.min(min, value);
-      max = Math.max(max, value);
-    }
-  }
-  const hasValues = Number.isFinite(min);
-  if (!hasValues) [min, max] = [-1, 1];
-  const padding = (max - min || (isBtc ? Math.max(max * .001, 1) : 1)) * .06;
-  min -= padding;
-  max += padding;
+  const top = isBtc ? 30 : 36;
+  const bottom = Math.max(top + 1, height - (isBtc ? 24 : 13));
+  const pitch = (right - left) / (end - start + 1);
+  const x = i => left + (i - start + .5) * pitch;
+  const bars = data.btc_ohlc;
+  const { min, max } = isBtc ? priceBounds(bars, btcPrices, start, end) : altBounds(series);
   const y = value => bottom - (value - min) / (max - min) * (bottom - top);
   const unit = mode === 'raw' ? '%' : 'σ';
-  const ticks = clamp(Math.floor((bottom - top) / 32), 2, 6);
-  ctx.fillStyle = '#111824';
+  const live = btcPrices.at(-1);
+  const liveY = clamp(y(live), top, bottom);
+  const grid = '#222a39';
+  ctx.fillStyle = '#131925';
   ctx.fillRect(right, 0, width - right, height);
-  line(ctx, right, 0, right, bottom, '#293545');
-  for (let step = 0; step <= ticks; step++) {
-    const ratio = step / ticks;
-    const value = min + (max - min) * ratio;
+  line(ctx, right, 0, right, bottom, '#2b3343');
+  const rough = (max - min) / clamp(Math.floor((bottom - top) / 40), 1, 9);
+  const scale = 10 ** Math.floor(Math.log10(rough));
+  const step = Math.max(isBtc ? 1 : 0, [1, 2, 2.5, 5, 10].find(n => n * scale >= rough) * scale);
+  const digits = clamp(Math.ceil(-Math.log10(scale)) + Number(step === 2.5 * scale), 1, 4);
+  for (let tick = Math.ceil(min / step); tick <= Math.floor(max / step); tick++) {
+    const value = tick * step;
     const py = y(value);
-    line(ctx, left, py, right, py, '#202a38');
+    line(ctx, left, py, right, py, tick ? grid : '#59677e', tick ? [] : [3, 3]);
+    if (isBtc && Math.abs(py - liveY) < 17) continue;
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#a4b3c5';
-    if (hasValues) ctx.fillText(isBtc ? priceText(value) : fmt(value, 1) + unit, width - 5, py, 48);
+    ctx.fillStyle = '#a4b1c6';
+    ctx.fillText(isBtc ? priceText(value) : fmt(value, digits) + unit, width - 4, py, isBtc ? 74 : 42);
   }
-  const timeTicks = clamp(Math.floor((right - left) / 90), 2, 8);
-  for (let step = 0; step <= timeTicks; step++) {
-    const idx = Math.round(start + (end - start) * step / timeTicks);
-    const px = x(idx);
-    line(ctx, px, top, px, bottom, '#202a38');
-    if (isBtc) {
-      ctx.textAlign = step === 0 ? 'left' : step === timeTicks ? 'right' : 'center';
-      ctx.fillStyle = '#a4b3c5';
-      ctx.fillText(shortRome(data.ts[idx]), px, bottom + 12);
+  const intervals = Math.min(end - start, clamp(Math.floor((right - left) / 110), 1, 8));
+  for (let i = 0; i <= intervals; i++) {
+    const index = start + Math.round((end - start) * i / (intervals || 1));
+    const px = x(index);
+    line(ctx, px, top, px, bottom, grid);
+    if (isBtc && cursor == null) {
+      ctx.textAlign = !i ? 'left' : i === intervals ? 'right' : 'center';
+      ctx.fillStyle = '#a4b1c6';
+      ctx.fillText(shortRome(data.ts[index]), !i ? left : i === intervals ? right : px, bottom + 13);
     }
   }
 
   ctx.save();
   ctx.beginPath();
-  ctx.rect(left, 0, right - left, bottom + 1);
+  ctx.rect(left, top - 4, right - left, bottom - top + 8);
   ctx.clip();
-  const anchorValue = isBtc ? prices[anchor] : 0;
-  if (anchorValue >= min && anchorValue <= max) {
-    line(ctx, left, y(anchorValue), right, y(anchorValue), '#70b4a7', [2, 3]);
-  }
   if (isBtc) {
-    const gradient = ctx.createLinearGradient(0, top, 0, bottom);
-    gradient.addColorStop(0, '#399dd960');
-    gradient.addColorStop(1, '#399dd907');
-    const valueAt = i => prices[i];
-    trace(ctx, start, end, valueAt, x, y);
-    ctx.lineTo(x(end), bottom);
-    ctx.lineTo(x(start), bottom);
-    ctx.closePath();
-    ctx.fillStyle = gradient;
-    ctx.fill();
-    trace(ctx, start, end, valueAt, x, y);
-    ctx.strokeStyle = BTC_COLOR;
-    ctx.lineWidth = 1.65;
-    ctx.stroke();
+    if (bars) drawCandles(ctx, bars, start, end, x, y, pitch);
+    else {
+      trace(ctx, start, end, i => btcPrices[i], x, y);
+      ctx.strokeStyle = BTC_COLOR;
+      ctx.lineWidth = 1.65;
+      ctx.stroke();
+    }
   } else {
     for (const row of series) {
       trace(ctx, start, end, row.valueAt, x, y);
       ctx.strokeStyle = row.color;
-      ctx.globalAlpha = row.highlight ? 1 : .24;
-      ctx.lineWidth = row.strong ? 2 : row.highlight ? 1.4 : .8;
+      ctx.lineWidth = row.selected ? 2.6 : row.priority === 3 ? 2 : row.priority ? 1.5 : 1;
       ctx.stroke();
+      if (start === end) {
+        ctx.fillStyle = row.color;
+        ctx.fillRect(x(start) - 1, y(0) - 1, 2, 2);
+      }
     }
   }
-  ctx.globalAlpha = 1;
   ctx.lineWidth = 1;
-  if (anchor >= start && anchor <= end) {
-    line(ctx, x(anchor), 0, x(anchor), bottom, '#58bdab', [5, 3]);
-  }
   if (cursor != null) {
-    line(ctx, x(cursor), 0, x(cursor), bottom, '#b8c5d5', [3, 3]);
-    const cursorValue = isBtc ? prices[cursor] : view.focused?.valueAt(cursor);
-    if (Number.isFinite(cursorValue)) {
-      ctx.fillStyle = isBtc ? BTC_COLOR : view.focused.color;
+    line(ctx, x(cursor), top, x(cursor), bottom, '#b8c5d5', [3, 3]);
+    const value = isBtc ? btcPrices[cursor] : focused?.valueAt(cursor);
+    if (Number.isFinite(value)) {
+      ctx.fillStyle = isBtc ? BTC_COLOR : focused.color;
       ctx.beginPath();
-      ctx.arc(x(cursor), y(cursorValue), 3, 0, Math.PI * 2);
+      ctx.arc(x(cursor), y(value), 3, 0, Math.PI * 2);
       ctx.fill();
     }
   }
   ctx.restore();
 
-  ctx.fillStyle = '#bdd0e3';
-  ctx.textAlign = 'left';
-  ctx.fillText(isBtc ? 'BTC / USD' : 'ALTS · ' + (mode === 'raw' ? 'RAW %' : mode === 'vol' ? 'VOL' : 'BETA+VOL'), left + 3, 7);
   if (isBtc) {
-    const last = prices.at(-1);
-    const arrow = last > max ? '↑' : last < min ? '↓' : '';
-    badge(ctx, arrow + priceText(last), right + 3, clamp(y(last), top, bottom - 2),
-      66, '#2174a6', '#fff');
+    const arrow = live > max ? '↑' : live < min ? '↓' : '';
+    const price = btcPrices[cursor ?? end];
+    const change = signed(rawReturn(price, btcPrices[start]), 1, '%');
+    const up = live >= (bars?.at(-1)[0] ?? btcPrices.at(-2));
+    ctx.font = '600 11px system-ui, sans-serif';
+    badge(ctx, arrow + priceText(live), width - 76, liveY, 73, up ? '#26a69a' : '#ef5350', '#090f18');
+    ctx.textAlign = 'left';
+    ctx.font = '600 12px system-ui, sans-serif';
+    ctx.fillStyle = '#e2e8f4';
+    ctx.fillText(`BTC/USDT · ${priceText(price)} (${change})`, left, 15, width - 16);
     if (cursor != null) {
-      const stamp = shortRome(data.ts[cursor]);
-      const size = ctx.measureText(stamp).width + 8;
-      badge(ctx, stamp, clamp(x(cursor) - size / 2, left, right - size), bottom + 12, size, '#3c4c62', '#fff');
+      ctx.font = AXIS_FONT;
+      badge(ctx, shortRome(data.ts[cursor]), clamp(x(cursor) - 42, left, right - 84), bottom + 13, 84, '#35425a', '#fff');
     }
-  } else {
-    const spacing = 15;
-    const capacity = Math.max(0, Math.floor((bottom - top) / spacing) + 1);
-    const labels = series.filter(row => row.highlight && Number.isFinite(row.valueAt(end)))
-      .sort((a, b) => b.priority - a.priority).slice(0, capacity)
-      .map(row => ({ row, target: y(row.valueAt(end)) })).sort((a, b) => a.target - b.target);
-    let next = top;
-    for (let i = 0; i < labels.length; i++) {
-      const { row, target } = labels[i];
-      const position = clamp(target, next, bottom - (labels.length - 1 - i) * spacing);
-      next = position + spacing;
-      line(ctx, right, target, right + 6, position, row.color);
-      badge(ctx, row.coin, right + 6, position, 49, '#202e3d', row.color);
-    }
-    if (!hasValues) {
-      ctx.fillStyle = '#a4b3c5';
-      ctx.fillText('No alt values in this range', left + 5, (top + bottom) / 2);
+    return;
+  }
+
+  const labels = placeLabels(series, y, top, bottom);
+  ctx.font = '600 10px system-ui, sans-serif';
+  for (const { row, target, position } of labels) {
+    line(ctx, x(end), target, right, target, row.color);
+    line(ctx, right, target, right + 7, position, row.color);
+    badge(ctx, row.coin, right + 7, position, 55, row.selected ? row.color : '#222d40',
+      row.selected ? '#090f18' : row.color);
+  }
+  if (!series.length) {
+    ctx.fillStyle = '#a4b1c6';
+    ctx.textAlign = 'left';
+    ctx.fillText('No values here. Try Raw or another range.', left, (top + bottom) / 2, right - left);
+  }
+  view.hit = { right, left, labels, pitch, x, y };
+}
+
+function tickerAt(view, px, py) {
+  if (!view?.hit) return '';
+  const { right, left, labels, pitch, x, y } = view.hit;
+  if (px >= right) {
+    return px <= right + 64 ? labels.find(label => Math.abs(label.position - py) <= 10)?.row.coin ?? '' : '';
+  }
+  // Check nearby line segments, including steep moves between consecutive bars.
+  const index = view.start + (px - left) / pitch - .5;
+  const first = Math.max(view.start, Math.floor(index - 9 / pitch));
+  const last = Math.min(view.end, Math.ceil(index + 9 / pitch));
+  let best = 9, coin = '';
+  for (const row of view.series) {
+    for (let i = first; i < last; i++) {
+      const ax = x(i), ay = y(row.valueAt(i));
+      const dy = y(row.valueAt(i + 1)) - ay;
+      const t = clamp(((px - ax) * pitch + (py - ay) * dy) / (pitch * pitch + dy * dy), 0, 1);
+      const distance = Math.hypot(px - ax - t * pitch, py - ay - t * dy);
+      if (distance <= best) {
+        best = distance;
+        coin = row.coin;
+      }
     }
   }
+  return coin;
 }
 
 function drawOverview(canvas, prices) {
@@ -332,7 +431,7 @@ function drawOverview(canvas, prices) {
   const { ctx, width, height } = target;
   const min = Math.min(...prices);
   const max = Math.max(...prices);
-  trace(ctx, 0, prices.length - 1, i => prices[i], i => i / (prices.length - 1) * width,
+  trace(ctx, 0, prices.length - 1, i => prices[i], i => i / Math.max(1, prices.length - 1) * width,
     price => height - 4 - (price - min) / (max - min || 1) * (height - 8));
   ctx.strokeStyle = '#669bb6';
   ctx.stroke();
@@ -343,14 +442,15 @@ function startApp() {
   const alts = byId('alts');
   const btc = byId('btc');
   const overview = byId('overview');
-  const drawer = byId('filters');
-  const table = byId('rankings');
+  const sheet = byId('sheet');
+  const results = byId('results');
+  const search = byId('search');
   const refresh = byId('refresh');
   const status = byId('status');
   const pinned = new Set();
-  let data, btcPrices, cursor, localAnchor, view, model, mathCache, statusTimer, frame;
-  let mode = 'beta', rebase = 'anchor', sector = 'all', horizon = 'anchor';
-  let sort = 'endVal', ascending = false, focus = '', split = 65;
+  let symbols = [], cleared = [];
+  let data, btcPrices, cursor, view, statusTimer, frame;
+  let mode = 'beta', group = 'All', count = 5, focus = '', split = 65;
   let start = 0, end = 0;
 
   function showStatus(message, temporary = false) {
@@ -366,146 +466,107 @@ function startApp() {
     }
   }
 
-  function anchorIndex() {
-    const { ts, anchor } = data;
-    const timestamp = localAnchor ?? (Number.isFinite(anchor.ts) ? anchor.ts : ts.at(-1) - DAY);
-    return atOrBefore(ts, timestamp);
+  function atBot() {
+    const bot = botViewport(data);
+    return start === bot.start && end === bot.end;
+  }
+
+  function reset() {
+    ({ start, end } = botViewport(data));
+    cursor = null;
+    schedule();
   }
 
   function setRange(left, right) {
     const last = data.ts.length - 1;
-    const span = clamp(Math.round(right - left), Math.min(MIN_SPAN, last), last);
+    const span = clamp(Math.round(right - left), 0, last);
     start = clamp(Math.round(left), 0, last - span);
     end = start + span;
-    if (cursor != null) cursor = clamp(cursor, start, end);
+    cursor = null;
     schedule();
   }
 
-  function setHorizon() {
-    const last = data.ts.length - 1;
-    if (horizon === 'anchor') {
-      const anchor = anchorIndex();
-      const margin = Math.max(2, Math.ceil((last - anchor) * .04));
-      setRange(Math.min(anchor - margin, last - MIN_SPAN), last);
-    } else {
-      setRange(last - Number(horizon) * 4 + 1, last);
-    }
+  function renderGroups() {
+    const names = ['All', ...Object.keys(GROUPS)];
+    if (pinned.size) names.push('Pinned');
+    if (symbols.some(coin => groupOf(coin) === 'Other')) names.push('Other');
+    if (!names.includes(group)) group = 'All';
+    const bar = byId('groups');
+    const active = document.activeElement?.dataset.value;
+    bar.replaceChildren(...names.map(name => {
+      const button = document.createElement('button');
+      button.dataset.value = name;
+      button.textContent = name;
+      return button;
+    }));
+    pressed('groups', group);
+    if (names.includes(active)) bar.querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
+    bar.querySelector('[aria-pressed="true"]').scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
-  function customRange(left, right) {
-    if (horizon) {
-      horizon = '';
-      pressed('horizons', horizon);
-    }
-    setRange(left, right);
-  }
-
-  function describe(row) {
-    const { meta, beta, total, residual, coin } = row;
-    const values = [
-      ['24h Vol', Number.isFinite(meta.vol24m) ? `$${fmt(meta.vol24m, 1)}M` : '—'],
-      ['β₇d', fmt(beta)], ['σ_tot', fmt(total, 4)], ['σ_res', fmt(residual, 4)],
-      ['OI7 z', fmt(meta.derivs.oi7)], ['FND z', fmt(meta.derivs.fnd)],
-      ['LIQ L z', fmt(meta.derivs.liq_l)], ['LIQ S z', fmt(meta.derivs.liq_s)],
-    ];
-    return `<tr class="detail"><td colspan="4"><dl>${values.map(([key, val]) =>
-      `<div><dt>${key}</dt><dd>${val}</dd></div>`).join('')}</dl>
-      <button data-copy="${coin}" aria-label="Copy ${coin}">Copy Coin</button></td></tr>`;
-  }
-
-  function renderDrawer() {
-    if (!drawer.open || !model) return;
-    const { rows, visible, staleCount } = model;
-    const query = byId('search').value.trim().toUpperCase();
-    const focusSelect = byId('focus');
-    const choices = '<option value="">Auto leader</option>' + rows.map(row =>
-      `<option value="${escape(row.coin)}">${escape(row.coin)}</option>`).join('');
-    if (focusSelect.innerHTML !== choices) focusSelect.innerHTML = choices;
-    focusSelect.value = rows.some(row => row.coin === focus) ? focus : '';
-    byId('stale-count').textContent = '(' + staleCount + ')';
-    byId('unit').textContent = mode === 'raw' ? 'Val %' : 'Val dσ';
-    const matching = visible.filter(row => row.coin.toUpperCase().includes(query)).sort((a, b) => {
-      if (mode !== 'raw' && a.stale !== b.stale) return Number(a.stale) - Number(b.stale);
-      const x = a[sort];
-      const y = b[sort];
-      if (x === y) return a.coin.localeCompare(b.coin);
-      if (x == null) return 1;
-      if (y == null) return -1;
-      return (ascending ? 1 : -1) * (typeof x === 'number' ? x - y : x.localeCompare(y));
+  function renderSheet() {
+    if (!sheet.open) return;
+    const query = search.value.trim().toUpperCase();
+    const matching = symbols.filter(coin => coin.toUpperCase().includes(query));
+    const restore = document.activeElement?.dataset.coin;
+    const buttons = matching.map(coin => {
+      const button = document.createElement('button');
+      button.dataset.coin = coin;
+      button.setAttribute('aria-pressed', pinned.has(coin));
+      const name = document.createElement('strong');
+      name.textContent = coin;
+      const tag = document.createElement('span');
+      tag.textContent = groupOf(coin);
+      const action = document.createElement('b');
+      action.textContent = pinned.has(coin) ? 'Unpin' : 'Pin';
+      button.append(name, tag, action);
+      return button;
     });
-    const restore = table.contains(document.activeElement) ? document.activeElement.dataset.coin : '';
-    table.innerHTML = matching.map(row => {
-      const coin = escape(row.coin);
-      const open = pinned.has(row.coin);
-      const flags = [open && 'PIN', row.meta.thin && 'THIN', row.stale && 'STALE', ...row.meta.badges]
-        .filter(Boolean).map(flag => `<span class="flag">${escape(flag)}</span>`).join('');
-      return `<tr class="${open ? 'pinned' : ''}">
-        <td><button data-coin="${coin}" aria-pressed="${open}" aria-label="Pin ${coin}"
-          style="color:${row.color}">${coin}</button>${flags}</td>
-        <td>${fmt(row.endVal)}</td><td>${fmt(row.vrs)}</td><td>${fmt(row.raw)}</td>
-        </tr>${open ? describe({ ...row, coin }) : ''}`;
-    }).join('') || '<tr><td colspan="4">No matching symbols.</td></tr>';
-    if (restore) table.querySelector(`button[data-coin="${CSS.escape(restore)}"]`)?.focus({ preventScroll: true });
+    results.replaceChildren(...buttons);
+    if (!buttons.length) results.textContent = data ? 'No matching tickers.' : 'Waiting for data…';
+    buttons.find(button => button.dataset.coin === restore)?.focus({ preventScroll: true });
+    byId('clear').disabled = !pinned.size && !cleared.length;
+    byId('clear').textContent = cleared.length ? 'Undo Clear' : 'Clear Pins';
+  }
+
+  function togglePin(coin) {
+    if (!coin) return;
+    cleared = [];
+    if (!pinned.delete(coin)) pinned.add(coin);
+    if (group === 'Pinned' && !pinned.has(focus)) focus = '';
+    renderGroups();
+    renderSheet();
+    schedule();
   }
 
   function buildModel() {
-    const anchor = anchorIndex();
-    const base = rebase === 'window' ? start : anchor;
-    const hideThin = byId('thin').checked;
-    const key = [base, mode, sector, hideThin].join(':');
-    if (mathCache?.key !== key) {
-      mathCache = { key, result: computeViewRadar(data, anchor, start, mode, rebase, { sector, hideThin }) };
-    }
-    const { rows, benchmark, i0 } = mathCache.result;
-    const summarize = row => {
-      const valueAt = i => row.curve?.[i - i0];
-      const val = valueAt(end);
-      const endVal = Number.isFinite(val) ? val : null;
-      return { ...row, valueAt, endVal, color: coinColor(row),
-        raw: rawReturn(row.meta.closes[end], row.meta.closes[i0]),
-        vrs: mode === 'raw' ? null : vrs(endVal, (data.ts[end] - data.ts[i0]) / DAY) };
-    };
-    const altRows = rows.map(summarize);
-    const allowed = byId('stale').checked ? altRows.filter(row => !row.stale) : altRows;
-    const ranked = allowed.filter(row => row.endVal !== null && (mode === 'raw' || !row.stale))
-      .sort((a, b) => b.endVal - a.endVal || a.coin.localeCompare(b.coin));
-    const topN = Number(byId('top-n').value);
-    const focused = allowed.find(row => row.coin === focus) ?? ranked[0];
-    const leaders = ranked.slice(0, topN || 5);
-    const visible = topN ? allowed.filter(row => leaders.includes(row) || pinned.has(row.coin) || row === focused) : allowed;
-    const laggards = topN ? [] : ranked.slice(-5);
-    const highlighted = new Set([...leaders, ...laggards]);
-    const priority = row => row === focused ? 4 : pinned.has(row.coin) ? 3 : highlighted.has(row) ? 2 : 0;
-    const series = visible.map(row => ({ ...row, highlight: priority(row) > 0,
-      strong: priority(row) >= 3, priority: priority(row) })).filter(row => row.curve);
-    if (benchmark?.curve) series.push({ ...summarize(benchmark), color: '#e8d294', highlight: true, priority: 1 });
-    series.sort((a, b) => a.priority - b.priority);
-    model = { rows: [...allowed].sort((a, b) => a.coin.localeCompare(b.coin)), visible,
-      staleCount: altRows.filter(row => row.stale).length };
-    view = { data, btcPrices, start, end, anchor, mode, series, focused };
-    renderDrawer();
+    const result = computeRadar(data, start, mode, { last: end, group, pinned, count });
+    const series = chartSeries(result, group, pinned, focus);
+    const focused = series.find(row => row.selected);
+    view = { data, btcPrices, start, end, mode, series, focused };
+    const stamp = byId('stamp');
+    stamp.textContent = shortRome(data.ts[start]);
+    stamp.dateTime = new Date(data.ts[start] * 1000).toISOString();
+    byId('reset').disabled = atBot();
+    byId('pin').hidden = !focused;
+    byId('pin').setAttribute('aria-pressed', pinned.has(focus));
+    byId('pin').textContent = pinned.has(focus) ? 'Unpin' : 'Pin';
   }
 
   function updateReadout() {
-    const i = cursor ?? end;
-    const base = rebase === 'window' ? start : view.anchor;
-    const focused = view.focused;
-    const stamp = shortRome(data.ts[i]) + ' (Rome)';
-    byId('hud-time').textContent = stamp;
-    byId('hud-time').dateTime = new Date(data.ts[i] * 1000).toISOString();
-    const btcText = `BTC ${priceText(btcPrices[i])} (${signed(rawReturn(btcPrices[i], btcPrices[base]), 1, '%')})`;
-    byId('hud-btc').textContent = btcText;
-    const alt = byId('hud-alt');
-    alt.textContent = focused ? `${focused.coin} ${signed(focused.valueAt(i), 2, mode === 'raw' ? '%' : 'σ')}` : '';
-    alt.style.color = focused?.color ?? '';
-    byId('readout').title = [stamp, btcText, alt.textContent].filter(Boolean).join(' | ');
+    const row = view.focused;
+    const symbol = byId('symbol');
+    const value = row && signed(row.valueAt(cursor ?? end), 2, mode === 'raw' ? '%' : 'σ');
+    const text = row ? `${row.coin} · ${value} · ${groupOf(row.coin)}` : `${group} · ${view.series.length} alts · 15m`;
+    if (symbol.textContent !== text) symbol.textContent = text;
+    symbol.style.color = row?.color ?? 'var(--muted)';
   }
 
   function syncRange() {
     const last = data.ts.length - 1;
     byId('selection').style.left = (last ? start * 100 / last : 0) + '%';
     byId('selection').style.right = (last ? (last - end) * 100 / last : 0) + '%';
-    const minSpan = Math.min(MIN_SPAN, last);
+    const minSpan = Math.min(MIN_SPAN, end - start);
     for (const [id, min, max, now] of [
       ['range-start', 0, end - minSpan, start], ['range-end', start + minSpan, last, end],
     ]) {
@@ -549,20 +610,20 @@ function startApp() {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const next = validate(await response.json());
       const previous = data;
-      const cursorTs = previous?.ts[cursor];
+      const followBot = !previous || atBot();
       data = next;
-      btcPrices = data.btc_ohlc.map(bar => bar[3]);
-      mathCache = null;
-      cursor = cursorTs == null ? null : atOrBefore(data.ts, cursorTs);
-      if (horizon) setHorizon();
+      btcPrices = data.btc_ohlc?.map(bar => bar[3]) ?? data.coins.BTC.closes;
+      symbols = Object.keys(data.coins).filter(coin => coin !== 'BTC').sort();
+      for (const coin of pinned) if (!symbols.includes(coin)) pinned.delete(coin);
+      cleared = cleared.filter(coin => symbols.includes(coin));
+      if (followBot) reset();
       else {
-        const last = data.ts.length - 1;
-        const span = end - start;
-        const right = end === previous.ts.length - 1 ? last : atOrBefore(data.ts, previous.ts[end]);
-        setRange(right - span, right);
+        const right = end === previous.ts.length - 1 ? data.ts.length - 1 : atOrBefore(data.ts, previous.ts[end]);
+        setRange(atOrBefore(data.ts, previous.ts[start]), right);
       }
-      byId('set-anchor').disabled = false;
-      byId('copy-anchor').disabled = false;
+      renderGroups();
+      renderSheet();
+      byId('copy').disabled = false;
       showStatus('');
       freshness();
       drawOverview(overview, btcPrices);
@@ -579,7 +640,7 @@ function startApp() {
     input.value = value;
     input.readOnly = true;
     input.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
-    (drawer.open ? drawer : document.body).append(input);
+    document.body.append(input);
     input.select();
     try {
       if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
@@ -597,7 +658,7 @@ function startApp() {
           fallbackCopy(value);
         }
       } else fallbackCopy(value);
-      showStatus('Copied', true);
+      showStatus('Copied ' + value, true);
     } catch {
       showStatus(value);
     }
@@ -613,55 +674,44 @@ function startApp() {
     });
   }
   select('modes', value => { mode = value; });
-  select('rebase', value => { rebase = value; });
-  select('sectors', value => { sector = value; });
-  select('horizons', value => {
-    horizon = value;
+  select('groups', value => {
+    group = value;
+    focus = '';
     cursor = null;
-    if (data) setHorizon();
+    byId('groups').querySelector(`[data-value="${group}"]`).scrollIntoView({ block: 'nearest', inline: 'nearest' });
   });
-  for (const id of ['thin', 'stale', 'top-n']) byId(id).addEventListener('change', () => schedule());
-  byId('focus').addEventListener('change', event => {
-    focus = event.target.value;
+  select('top-n', value => { count = Number(value); });
+  search.addEventListener('input', () => {
+    results.scrollTop = 0;
+    renderSheet();
+  });
+  byId('open-sheet').addEventListener('click', () => {
+    search.value = '';
+    sheet.showModal();
+    renderSheet();
+    results.scrollTop = 0;
+  });
+  byId('close-sheet').addEventListener('click', () => sheet.close());
+  sheet.addEventListener('click', event => {
+    if (event.target === sheet && event.clientY < sheet.getBoundingClientRect().top) sheet.close();
+  });
+  byId('clear').addEventListener('click', () => {
+    if (cleared.length) {
+      for (const coin of cleared) pinned.add(coin);
+      cleared = [];
+    } else {
+      cleared = [...pinned];
+      pinned.clear();
+    }
+    renderGroups();
+    renderSheet();
     schedule();
   });
-  byId('search').addEventListener('input', renderDrawer);
-  byId('open-filters').addEventListener('click', () => {
-    drawer.showModal();
-    renderDrawer();
-  });
-  byId('close-filters').addEventListener('click', () => drawer.close());
-  drawer.addEventListener('click', event => {
-    if (event.target === drawer && event.clientX < drawer.getBoundingClientRect().left) drawer.close();
-  });
-  byId('set-anchor').addEventListener('click', () => {
-    localAnchor = data.ts[cursor ?? end];
-    if (horizon === 'anchor') setHorizon();
-    schedule();
-    showStatus('Anchor set · ' + shortRome(localAnchor), true);
-  });
-  byId('copy-anchor').addEventListener('click', () => copy(anchorCommand(data.ts[anchorIndex()])));
+  results.addEventListener('click', event => togglePin(event.target.closest('button')?.dataset.coin));
+  byId('pin').addEventListener('click', () => togglePin(focus));
+  byId('reset').addEventListener('click', reset);
+  byId('copy').addEventListener('click', () => copy(anchorCommand(data.ts[start])));
   refresh.addEventListener('click', load);
-
-  document.querySelector('thead').addEventListener('click', event => {
-    const button = event.target.closest('[data-sort]');
-    if (!button) return;
-    const field = button.dataset.sort;
-    ascending = sort === field ? !ascending : field === 'coin';
-    sort = field;
-    document.querySelector('th[aria-sort]')?.removeAttribute('aria-sort');
-    button.closest('th').setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
-    renderDrawer();
-  });
-  table.addEventListener('click', event => {
-    const button = event.target.closest('button');
-    if (button?.dataset.copy) copy(button.dataset.copy);
-    const coin = button?.dataset.coin;
-    if (!coin) return;
-    if (pinned.has(coin)) pinned.delete(coin);
-    else pinned.add(coin);
-    schedule();
-  });
 
   function selectCursor(fraction) {
     cursor = Math.round(start + clamp(fraction, 0, 1) * (end - start));
@@ -669,19 +719,20 @@ function startApp() {
   }
 
   function zoom(span, center, fraction) {
-    const width = clamp(Math.round(span), MIN_SPAN, data.ts.length - 1);
+    const width = clamp(Math.round(span), Math.min(MIN_SPAN, data.ts.length - 1), data.ts.length - 1);
     const left = center - width * fraction;
-    customRange(left, left + width);
+    setRange(left, left + width);
   }
 
   function attachChart(canvas) {
     const pointers = new Map();
-    let drag, pinch, holdTimer;
+    let drag, pinch, holdTimer, tap;
     const localX = event => event.clientX - canvas.getBoundingClientRect().left;
     const bounds = () => plotBounds(canvas.getBoundingClientRect().width);
     function fraction(x) {
       const { left, right } = bounds();
-      return clamp((x - left) / (right - left), 0, 1);
+      const pitch = (right - left) / (end - start + 1);
+      return clamp((x - left - pitch / 2) / Math.max(1, right - left - pitch), 0, 1);
     }
     function beginDrag(x, pan = false) {
       drag = { x, start, end, pan, hold: false };
@@ -729,9 +780,9 @@ function startApp() {
         clearTimeout(holdTimer);
         drag.pan = true;
         const { left, right } = bounds();
-        const shift = Math.round(dx * (drag.end - drag.start) / (right - left));
+        const shift = Math.round(dx * (drag.end - drag.start + 1) / (right - left));
         cursor = null;
-        customRange(drag.start - shift, drag.end - shift);
+        setRange(drag.start - shift, drag.end - shift);
       }
     });
     function release(event) {
@@ -742,10 +793,22 @@ function startApp() {
       pinch = null;
       if (pointers.size) beginDrag(pointers.values().next().value, true);
       else if (!wasPinching && !drag.pan && !drag.hold && event.type === 'pointerup') {
-        selectCursor(fraction(localX(event)));
+        const x = localX(event), y = event.clientY - canvas.getBoundingClientRect().top;
+        if (tap && event.timeStamp - tap.time < 320 && Math.hypot(x - tap.x, y - tap.y) < 24) {
+          tap = null;
+          reset();
+          return;
+        }
+        tap = { time: event.timeStamp, x, y };
+        cursor = null;
+        if (canvas === alts) focus = tickerAt(view, x, y);
+        schedule();
       }
     }
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(type, release);
+    canvas.addEventListener('dblclick', () => {
+      if (data) reset();
+    });
     canvas.addEventListener('wheel', event => {
       if (!data) return;
       event.preventDefault();
@@ -756,7 +819,17 @@ function startApp() {
       selectCursor(f);
     }, { passive: false });
     canvas.addEventListener('keydown', event => {
-      if (!data || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      if (!data) return;
+      if (canvas === alts && view?.series.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+        event.preventDefault();
+        const coins = view.series.map(row => row.coin).sort();
+        const i = coins.indexOf(focus);
+        const next = event.key === 'ArrowUp' ? Math.max(i, 0) - 1 : i + 1;
+        focus = coins[(next + coins.length) % coins.length];
+        schedule();
+        return;
+      }
+      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       event.preventDefault();
       cursor = clamp((cursor ?? end) + (event.key === 'ArrowLeft' ? -1 : 1), start, end);
       schedule(false);
@@ -767,11 +840,11 @@ function startApp() {
   let rangeDrag;
   function adjustRange(kind, left, right, delta) {
     const last = data.ts.length - 1;
-    const minSpan = Math.min(MIN_SPAN, last);
+    const minSpan = Math.min(MIN_SPAN, end - start);
     cursor = null;
-    if (kind === 'start') customRange(clamp(left + delta, 0, right - minSpan), right);
-    else if (kind === 'end') customRange(left, clamp(right + delta, left + minSpan, last));
-    else customRange(left + delta, right + delta);
+    if (kind === 'start') setRange(clamp(left + delta, 0, right - minSpan), right);
+    else if (kind === 'end') setRange(left, clamp(right + delta, left + minSpan, last));
+    else setRange(left + delta, right + delta);
   }
   range.addEventListener('pointerdown', event => {
     if (!data || rangeDrag || event.button !== 0) return;
@@ -781,7 +854,7 @@ function startApp() {
     const f = clamp((event.clientX - box.left) / box.width, 0, 1);
     if (!kind) {
       const span = end - start;
-      customRange(f * last - span / 2, f * last + span / 2);
+      setRange(f * last - span / 2, f * last + span / 2);
     }
     rangeDrag = { id: event.pointerId, x: event.clientX, kind: kind ?? 'pan', start, end };
     range.setPointerCapture(event.pointerId);

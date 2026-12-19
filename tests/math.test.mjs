@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { anchorCommand, computeRadar, computeViewRadar, factorIndex, vrs } from '../app.js';
+import {
+  GROUPS, anchorCommand, botViewport, chartSeries, computeRadar, factorIndex,
+  groupOf, placeLabels, priceBounds, validate, vrs,
+} from '../app.js';
 
 const closeTo = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-10,
   `expected ${expected}, got ${actual}`);
@@ -11,7 +14,6 @@ const meta = (closes, fields = {}) => ({
 const data = {
   ts: [900, 1800, 2700],
   factor_ts: [0, 1800],
-  groups: { BR_MEME: ['PNUT'], TL_L1: ['ALT', 'GAP', 'NOSIG'] },
   coins: {
     BTC: meta([100, 103, 110], { s_tot: [.08, .3] }),
     ALT: meta([100, 110, 125]),
@@ -87,7 +89,7 @@ test('Copy anchor floors Rome wall time to a half-hour across date and DST chang
   assert.equal(anchorCommand(seconds('2026-10-25T01:45:00Z')), '/anchor 10-25 02:30');
 });
 
-test('Window rebase selects the visible left bar and its latest available factor slot', () => {
+test('Viewport rebase selects the visible left bar and its latest available factor slot', () => {
   const snapshot = {
     ...data,
     ts: [900, 1800, 2700, 3600, 4500],
@@ -103,16 +105,15 @@ test('Window rebase selects the visible left bar and its latest available factor
     beta: (Math.log(125 / 115) - 1.5 * Math.log(110 / 105)) / .1,
   };
   for (const mode of Object.keys(expected)) {
-    const window = computeViewRadar(snapshot, 0, 2, mode, 'window');
+    const window = computeRadar(snapshot, 2, mode);
     assert.equal(window.i0, 2);
     closeTo(coin(window).curve[0], 0);
     closeTo(coin(window).endVal, expected[mode]);
     assert.ok(coin(window).curve.every(Number.isFinite));
-    assert.deepEqual(computeViewRadar(snapshot, 0, 2, mode, 'anchor'), computeRadar(snapshot, 0, mode));
   }
-  const exact = computeViewRadar(snapshot, 0, 3, 'vol', 'window');
+  const exact = computeRadar(snapshot, 3, 'vol');
   closeTo(coin(exact).endVal, Math.log(125 / 120) / .4);
-  const noPriorSlot = computeViewRadar({ ...snapshot, factor_ts: [3000, 3600] }, 0, 2, 'beta', 'window');
+  const noPriorSlot = computeRadar({ ...snapshot, factor_ts: [3000, 3600] }, 2, 'beta');
   assert.equal(coin(noPriorSlot).curve, null);
 });
 
@@ -120,4 +121,92 @@ test('Copy anchor stays yearless and floors a quarter-hour Rome candle', () => {
   const command = anchorCommand(Date.parse('2026-07-12T10:45:00Z') / 1000);
   assert.match(command, /^\/anchor \d{2}-\d{2} \d{2}:(00|30)$/);
   assert.equal(command, '/anchor 07-12 12:30');
+});
+
+test('Bot viewport starts at the anchor with no margin and ends at the newest bar', () => {
+  for (const [ts, start] of [[0, 0], [1800, 1], [1900, 1], [2700, 2]]) {
+    assert.deepEqual(botViewport({ ...data, anchor: { ts } }), { start, end: 2 });
+  }
+});
+
+test('Moving either handle recomputes visible returns, ranks and the copy timestamp', () => {
+  const snapshot = {
+    ...data,
+    coins: { ...data.coins, SOL: meta([100, 120, 110]) },
+  };
+  const early = computeRadar(snapshot, 0, 'raw', { last: 1 });
+  assert.equal(early.top[0].coin, 'SOL');
+  assert.equal(coin(early).curve.length, 2);
+  const later = computeRadar(snapshot, 1, 'raw');
+  assert.equal(later.top[0].coin, 'GAP');
+  for (const row of later.rows) closeTo(row.curve[0], 0);
+  assert.equal(anchorCommand(snapshot.ts[later.i0]), '/anchor 01-01 01:30');
+});
+
+test('Eight groups cover the 62 live alts once each, with future symbols in Other', () => {
+  const universe = 'AAVE ADA AIXBT ALGO APT ARB ASTER ATOM AVAX BCH BNB BONK CRV DOGE DOT ENA ETC ETHFI FARTCOIN FIL FLOKI GRASS HBAR HYPE ICP INJ JTO JUP KAITO LDO LINK LIT LTC MON MOODENG NEAR ONDO OP PENDLE PENGU PEPE PNUT POL PUMP RENDER S SHIB SOL STX SUI TAO TIA TRUMP UNI VIRTUAL WIF WLD XLM XPL XRP ZEC ZRO'.split(' ');
+  assert.deepEqual(Object.keys(GROUPS), ['AI', 'Memes', 'DeFi', 'L1', 'L2', 'Perps', 'PoW', 'Pay']);
+  assert.deepEqual(Object.values(GROUPS).map(group => group.length), [8, 12, 10, 14, 7, 4, 4, 3]);
+  const mapped = Object.values(GROUPS).flat();
+  assert.equal(new Set(mapped).size, 62);
+  assert.deepEqual(mapped.sort(), universe);
+  assert.equal(groupOf('LINK'), 'L2');
+  assert.equal(groupOf('NEW'), 'Other');
+  const other = computeRadar(data, 0, 'raw', { group: 'Other' });
+  assert.deepEqual(other.rows.map(row => row.coin), ['ALT', 'GAP', 'NOSIG']);
+});
+
+test('All highlights only the requested extremes and pins, isolated small groups use distinct hues', () => {
+  const coins = { BTC: data.coins.BTC };
+  Object.values(GROUPS).flat().forEach((symbol, i) => { coins[symbol] = meta([100, 101, 70 + i]); });
+  const pinned = new Set(['JUP']);
+  for (const count of [3, 5, 8]) {
+    const result = computeRadar({ ...data, coins }, 0, 'raw', { count });
+    const lines = chartSeries(result, 'All', pinned);
+    assert.equal(lines.filter(row => row.priority).length, count * 2 + 1);
+    assert.equal(lines.find(row => row.coin === 'XRP').color, '#00e676');
+    assert.equal(lines.find(row => row.coin === 'AIXBT').color, '#ff5252');
+    assert.equal(lines.find(row => row.coin === 'JUP').color, '#ffd54f');
+    assert.equal(lines.find(row => row.coin === 'UNI').color, 'rgba(148,163,184,0.12)');
+  }
+  const ai = computeRadar({ ...data, coins }, 0, 'raw', { group: 'AI' });
+  const isolated = chartSeries(ai, 'AI', pinned);
+  assert.equal(isolated.length, 8);
+  assert.equal(new Set(isolated.map(row => row.color)).size, 8);
+  const pins = computeRadar({ ...data, coins }, 0, 'raw', { group: 'Pinned', pinned });
+  assert.deepEqual(pins.rows.map(row => row.coin), ['JUP']);
+});
+
+test('Coincident ticker pills respect capacity, spacing, bounds and selected priority', () => {
+  const rows = Array.from({ length: 20 }, (_, i) => ({ endVal: 3, priority: i === 19 ? 4 : 2 }));
+  for (const target of [0, 50, 100]) {
+    const labels = placeLabels(rows, () => target, 10, 100);
+    assert.equal(labels.length, 5);
+    assert.ok(labels.some(label => label.row === rows[19]));
+    assert.ok(labels.every(({ position }, i) => position >= 10 && position <= 100 &&
+      (!i || position - labels[i - 1].position >= 21)));
+  }
+});
+
+const bars = [[95, 200, 50, 100], [100, 108, 95, 103], [103, 115, 98, 110]];
+
+test('BTC bounds include visible wicks only with 6% padding on both sides', () => {
+  const prices = data.coins.BTC.closes;
+  assert.deepEqual(priceBounds(bars, prices, 1, 2), { min: 93.8, max: 116.2 });
+  assert.deepEqual(priceBounds(undefined, prices, 1, 2), { min: 102.58, max: 110.42 });
+  const flat = priceBounds([[100, 100, 100, 100]], prices, 0, 0);
+  assert.ok(flat.min < 100 && flat.max > 100);
+});
+
+test('Only absent OHLC falls back to closes. Reject malformed, inverted or misaligned bars', () => {
+  const snapshot = {
+    ...data, schema_version: 1, generated_at_s: 2700, anchor: { ts: 900 },
+    coins: { BTC: { ...data.coins.BTC, badges: [], derivs: {} } },
+  };
+  assert.equal(validate(snapshot), snapshot);
+  assert.equal(validate({ ...snapshot, btc_ohlc: bars }).btc_ohlc, bars);
+  for (const invalid of [null, bars.slice(1), ...[null, [1, 2, 1], [2, 1, 1, 1], [1, 3, 2, 3], [1, 2, 0, 1]]
+    .map(bar => [bar, ...bars.slice(1)])]) {
+    assert.throws(() => validate({ ...snapshot, btc_ohlc: invalid }), /Unexpected radar data/);
+  }
 });

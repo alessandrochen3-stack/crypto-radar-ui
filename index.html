@@ -1,91 +1,72 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" translate="no">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0e1219">
-  <title>Crypto Radar</title>
+  <meta name="theme-color" content="#10141e">
+  <title>Crypto Radar · 15m</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./style.css?v=5a38da62935f">
+  <link rel="preconnect" href="https://telegram.org">
+  <link rel="stylesheet" href="./style.css?v=16898bd58c93">
   <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script type="module" src="./app.js?v=66b6f096ef5a"></script>
+  <script type="module" src="./app.js?v=7f6fbe74ff92"></script>
 </head>
 <body>
   <main>
     <header class="toolbar" aria-label="Chart controls">
       <div id="modes" class="segmented" role="group" aria-label="Normalization">
-        <button data-value="raw">Raw %</button><button data-value="vol">Vol</button>
-        <button data-value="beta" aria-pressed="true">Beta+Vol</button>
+        <button data-value="raw" aria-pressed="false">Raw</button>
+        <button data-value="vol" aria-pressed="false">Vol</button>
+        <button data-value="beta" aria-pressed="true">β+Vol</button>
       </div>
-      <div id="rebase" class="segmented" role="group" aria-label="Rebase">
-        <button data-value="anchor" aria-pressed="true">Anchor</button><button data-value="window">Window</button>
+      <div class="anchor">
+        <time id="stamp" title="Leftmost bar in Europe/Rome">Loading…</time>
+        <button id="reset" aria-label="Reset to bot anchor" disabled>↺</button>
       </div>
-      <button id="open-filters" aria-haspopup="dialog">Symbols / Filters</button>
+      <div class="actions">
+        <button id="copy" aria-label="Copy anchor command" disabled>Copy</button>
+        <button id="open-sheet" aria-haspopup="dialog" aria-label="Search and pin symbols">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="10" cy="10" r="7"/><path d="M15 15l6 6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
     </header>
-    <div class="hud">
-      <div id="readout"><time id="hud-time">Loading…</time><span id="hud-btc"></span><span id="hud-alt"></span></div>
-      <button id="set-anchor" disabled>Set Anchor</button>
-      <button id="copy-anchor" disabled>Copy /anchor</button>
-    </div>
-    <section id="panes" aria-label="Synchronized alt and Bitcoin charts">
-      <canvas id="alts" tabindex="0" aria-label="Alt performance. Use arrow keys to move the crosshair.">Alt performance chart</canvas>
+    <section id="panes" aria-label="Synchronized 15-minute charts">
+      <canvas id="alts" tabindex="0" aria-label="Alt performance. Left and right move the crosshair. Up and down select a ticker.">Alt performance chart</canvas>
+      <div id="readout"><span id="symbol" aria-live="polite"></span><button id="pin" hidden>Pin</button></div>
       <div id="splitter" tabindex="0" role="separator" aria-label="Alt pane height" aria-orientation="horizontal"
         aria-valuemin="40" aria-valuemax="80" aria-valuenow="65" aria-controls="alts btc"><span></span></div>
-      <canvas id="btc" tabindex="0" aria-label="Bitcoin price. Use arrow keys to move the crosshair.">Bitcoin price chart</canvas>
+      <canvas id="btc" tabindex="0" aria-label="BTC/USDT. Left and right move the crosshair.">Bitcoin price chart</canvas>
     </section>
-    <nav id="horizons" aria-label="Time horizon">
-      <button data-value="6">6H</button><button data-value="12">12H</button>
-      <button data-value="24">24H</button><button data-value="72">3D</button>
-      <button data-value="168">7D</button><button data-value="anchor" aria-pressed="true">Anchor</button>
-    </nav>
-    <div id="range" aria-label="Time range scrubber">
+    <nav id="groups" aria-label="Isolate group"></nav>
+    <div id="range" role="group" aria-label="Time range scrubber">
       <canvas id="overview" aria-hidden="true"></canvas>
       <div id="selection" data-drag="pan">
         <button id="range-start" role="slider" data-drag="start" aria-label="Start of visible range"></button>
         <button id="range-end" role="slider" data-drag="end" aria-label="End of visible range"></button>
       </div>
     </div>
-    <p id="status" role="status" hidden></p>
+    <p id="status" role="status" aria-live="polite" hidden></p>
   </main>
-
-  <dialog id="filters" aria-labelledby="filters-title">
-    <div class="drawer-header">
-      <h1 id="filters-title">Symbols / Filters</h1>
-      <button id="close-filters" aria-label="Close filters">✕</button>
+  <dialog id="sheet" aria-labelledby="sheet-title">
+    <div class="sheet-row">
+      <h1 id="sheet-title">Search &amp; Pin</h1>
+      <span id="freshness">Loading…</span>
+      <button id="refresh" aria-label="Refresh data">↻</button>
+      <button id="close-sheet" aria-label="Close search">×</button>
     </div>
-    <div class="drawer-controls">
-      <input id="search" type="search" aria-label="Search symbols" placeholder="Search symbols" autocomplete="off">
-      <div id="sectors" class="segmented" role="group" aria-label="Sector">
-        <button data-value="all" aria-pressed="true">All</button><button data-value="TL_L1">L1</button>
-        <button data-value="TR_DEFI">DEFI</button><button data-value="BL_INFRA">INFRA</button>
-        <button data-value="BR_MEME">MEME</button>
+    <input id="search" name="symbol" type="search" aria-label="Search ticker" placeholder="Search tickers, e.g. SOL…" spellcheck="false" autocomplete="off">
+    <div class="sheet-row">
+      <span>Top / Bottom</span>
+      <div id="top-n" class="segmented" role="group" aria-label="Top and bottom count">
+        <button data-value="3" aria-pressed="false">3</button>
+        <button data-value="5" aria-pressed="true">5</button>
+        <button data-value="8" aria-pressed="false">8</button>
       </div>
-      <div class="filters-row">
-        <label><input id="thin" type="checkbox" checked> Hide thin</label>
-        <label><input id="stale" type="checkbox"> Hide stale <span id="stale-count" class="flag"></span></label>
-        <label>Top N
-          <select id="top-n" aria-label="Top N symbols">
-            <option value="0">All</option><option>5</option><option>10</option><option>20</option>
-          </select>
-        </label>
-      </div>
-      <div class="filters-row">
-        <label>Focus <select id="focus" aria-label="Focused alt"><option value="">Auto leader</option></select></label>
-        <span id="freshness">Loading…</span>
-        <button id="refresh" aria-label="Refresh data">↻</button>
-      </div>
+      <button id="clear" disabled>Clear Pins</button>
     </div>
-    <div class="symbol-list">
-      <table>
-        <thead><tr>
-          <th scope="col"><button data-sort="coin">Symbol / Pin</button></th>
-          <th scope="col" aria-sort="descending"><button data-sort="endVal" id="unit">dσ</button></th>
-          <th scope="col"><button data-sort="vrs">vRS</button></th>
-          <th scope="col"><button data-sort="raw">Raw %</button></th>
-        </tr></thead>
-        <tbody id="rankings"></tbody>
-      </table>
-    </div>
+    <div id="results"></div>
   </dialog>
 </body>
 </html>
