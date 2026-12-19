@@ -67,7 +67,9 @@ export function computeRadar(data, i0, mode, {
   const k = factorIndex(factor_ts, ts[i0]);
   const lagged = factor_ts[k] <= ts[i0];
   const btc = coins.BTC.closes;
-  const btcLog = mode === 'beta' ? new Float64Array(last - i0 + 1) : null;
+  const residualize = mode === 'beta' || mode === 'betaVol';
+  const groups = group.split('+');
+  const btcLog = residualize ? new Float64Array(last - i0 + 1) : null;
   if (btcLog) {
     for (let i = i0; i <= last; i++) {
       btcLog[i - i0] = positive(btc[i]) && positive(btc[i0]) ? Math.log(btc[i] / btc[i0]) : NaN;
@@ -78,15 +80,16 @@ export function computeRadar(data, i0, mode, {
   let benchmark = null;
   for (const [coin, meta] of Object.entries(coins)) {
     if (coin === 'BTC') {
-      if (mode === 'beta') continue;
-    } else if (group !== 'All' && (group === 'Pinned' ? !pinned.has(coin) : groupOf(coin) !== group)) continue;
+      if (residualize) continue;
+    } else if (group !== 'All' && (group === 'Pinned' ? !pinned.has(coin) : !groups.includes(groupOf(coin)))) continue;
     const c = meta.closes;
     const start = c[i0];
     const beta = lagged ? meta.beta[k] : null;
     const total = lagged ? meta.s_tot[k] : null;
     const residual = lagged ? meta.s_res[k] : null;
     const stale = meta.stale || !positive(start) || (mode === 'vol' && !positive(total)) ||
-      (mode === 'beta' && (!positive(residual) || !Number.isFinite(beta) || !positive(btc[i0])));
+      (residualize && (!Number.isFinite(beta) || !positive(btc[i0]))) ||
+      (mode === 'betaVol' && !positive(residual));
     const raw = rawReturn(c[last], start);
     let curve = null;
     if (positive(start) && (mode === 'raw' || !stale)) {
@@ -96,14 +99,17 @@ export function computeRadar(data, i0, mode, {
         if (!positive(c[i])) curve[j] = NaN;
         else if (mode === 'raw') curve[j] = (c[i] / start - 1) * 100;
         else if (mode === 'vol') curve[j] = Math.log(c[i] / start) / total;
-        else curve[j] = (Math.log(c[i] / start) - beta * btcLog[j]) / residual;
+        else {
+          const excess = Math.log(c[i] / start) - beta * btcLog[j];
+          curve[j] = mode === 'beta' ? excess * 100 : excess / residual;
+        }
       }
     }
     const end = curve?.at(-1);
     const endVal = Number.isFinite(end) ? end : null;
     const row = {
       coin, meta, stale, beta, total, residual, raw, curve, endVal,
-      vrs: mode === 'raw' ? null : vrs(endVal, (ts[last] - ts[i0]) / DAY),
+      vrs: mode === 'raw' || mode === 'beta' ? null : vrs(endVal, (ts[last] - ts[i0]) / DAY),
     };
     if (coin === 'BTC') benchmark = row;
     else rows.push(row);
@@ -213,8 +219,10 @@ function surface(canvas) {
   return { ctx, width, height };
 }
 
+const radarUnit = mode => mode === 'raw' || mode === 'beta' ? '%' : 'σ';
+
 function plotBounds(width) {
-  return { left: 8, right: Math.max(9, width - 108) };
+  return { left: 8, right: Math.max(9, width - (width < 1024 ? 58 : 78)) };
 }
 
 function line(ctx, x1, y1, x2, y2, color, dash = []) {
@@ -289,14 +297,14 @@ function drawPane(canvas, isBtc, view) {
   const { ctx, width, height } = target;
   const { data, btcPrices, start, end, cursor, mode, series, focused } = view;
   const { left, right } = plotBounds(width);
-  const top = isBtc ? 30 : 36;
+  const top = isBtc ? 30 : view.compact ? 11 : 36;
   const bottom = Math.max(top + 1, height - (isBtc ? 24 : 13));
   const pitch = (right - left) / (end - start + 1);
   const x = i => left + (i - start + .5) * pitch;
   const bars = data.btc_ohlc;
   const { min, max } = isBtc ? priceBounds(bars, btcPrices, start, end) : altBounds(series);
   const y = value => bottom - (value - min) / (max - min) * (bottom - top);
-  const unit = mode === 'raw' ? '%' : 'σ';
+  const unit = radarUnit(mode);
   const live = btcPrices.at(-1);
   const liveY = clamp(y(live), top, bottom);
   const grid = '#222a39';
@@ -313,8 +321,8 @@ function drawPane(canvas, isBtc, view) {
     line(ctx, left, py, right, py, tick ? grid : '#59677e', tick ? [] : [3, 3]);
     if (isBtc && Math.abs(py - liveY) < 17) continue;
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#a4b1c6';
-    ctx.fillText(isBtc ? priceText(value) : fmt(value, digits) + unit, width - 4, py, isBtc ? 74 : 42);
+    ctx.fillStyle = '#8291a9';
+    ctx.fillText(isBtc ? priceText(value) : fmt(value, digits) + unit, right - 4, py, isBtc ? 74 : 42);
   }
   const intervals = Math.min(end - start, clamp(Math.floor((right - left) / 110), 1, 8));
   for (let i = 0; i <= intervals; i++) {
@@ -371,7 +379,7 @@ function drawPane(canvas, isBtc, view) {
     const change = signed(rawReturn(price, btcPrices[start]), 1, '%');
     const up = live >= (bars?.at(-1)[0] ?? btcPrices.at(-2));
     ctx.font = '600 11px system-ui, sans-serif';
-    badge(ctx, arrow + priceText(live), width - 76, liveY, 73, up ? '#26a69a' : '#ef5350', '#090f18');
+    badge(ctx, arrow + priceText(live), right + 2, liveY, width - right - 5, up ? '#26a69a' : '#ef5350', '#090f18');
     ctx.textAlign = 'left';
     ctx.font = '600 12px system-ui, sans-serif';
     ctx.fillStyle = '#e2e8f4';
@@ -387,8 +395,8 @@ function drawPane(canvas, isBtc, view) {
   ctx.font = '600 10px system-ui, sans-serif';
   for (const { row, target, position } of labels) {
     line(ctx, x(end), target, right, target, row.color);
-    line(ctx, right, target, right + 7, position, row.color);
-    badge(ctx, row.coin, right + 7, position, 55, row.selected ? row.color : '#222d40',
+    line(ctx, right, target, right + 5, position, row.color);
+    badge(ctx, row.coin, right + 5, position, Math.min(55, width - right - 7), row.selected ? row.color : '#222d40',
       row.selected ? '#090f18' : row.color);
   }
   if (!series.length) {
@@ -437,6 +445,111 @@ function drawOverview(canvas, prices) {
   ctx.stroke();
 }
 
+export function parseStart(telegram, search) {
+  const value = telegram?.trim() || new URLSearchParams(search).get('startapp')?.trim();
+  if (value?.toLowerCase() === 'skew') return { tab: 'skew' };
+  return { tab: 'radar', symbol: value?.toUpperCase() || '' };
+}
+
+const tenors = ['7d', '30d'];
+const tenorColors = [BTC_COLOR, '#f5ae69'];
+
+export function decodeSkew({ schema_version, latest, series }) {
+  const { start_s, step_s, scale, columns, rows } = series ?? {};
+  if (schema_version !== 1 || !latest || !Number.isFinite(start_s) || !positive(step_s) ||
+      !positive(scale) || !Array.isArray(columns) || !Array.isArray(rows) || !rows.length) {
+    throw new Error('Unexpected skew data format');
+  }
+  const fields = tenors.flatMap(t => ['skew', 'z30', 'z60'].map(key => key + '_' + t));
+  const indices = fields.map(key => columns.indexOf(key));
+  if (indices.includes(-1)) throw new Error('Missing skew column');
+  const points = [];
+  for (const [offset, ...values] of rows) {
+    if (!Number.isSafeInteger(offset) || offset < points.length || offset > 1e6) {
+      throw new Error('Invalid skew offset');
+    }
+    // Sparse half-hour slots and explicit nulls both break the trace.
+    const point = {};
+    fields.forEach((key, i) => {
+      const value = values[indices[i]];
+      point[key] = Number.isFinite(value) ? value / scale : null;
+    });
+    points[offset] = point;
+  }
+  const baseline = tenors.some(t => Number.isFinite(latest['z30_' + t])) ? '30' : '60';
+  return { points, baseline, timeAt: i => start_s + step_s * i };
+}
+
+export function skewValue(value, z) {
+  if (!Number.isFinite(value)) return z ? 'n/a (<99% cov)' : 'n/a';
+  return signed(value, 2, z ? ' Z' : '');
+}
+
+function skewBounds(width) {
+  return { left: 12, right: width - 49 };
+}
+
+function drawSkew(canvas, model, key, cursor) {
+  const target = surface(canvas);
+  if (!target) return;
+  const { width, height, ctx } = target;
+  const { points, timeAt } = model;
+  const last = points.length - 1;
+  const z = key !== 'skew';
+  const fields = tenors.map(t => key + '_' + t);
+  let min = z ? -2.5 : 0, max = -min;
+  for (const point of points) {
+    for (const field of fields) {
+      const value = point?.[field];
+      if (!Number.isFinite(value)) continue;
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    }
+  }
+  ({ min, max } = paddedBounds(min, max));
+  const { left, right } = skewBounds(width);
+  const top = 10, bottom = height - 23;
+  const x = i => left + i / Math.max(1, last) * (right - left);
+  const y = v => top + (max - v) / (max - min) * (bottom - top);
+  const ticks = clamp(Math.floor(height / 48), 2, 8);
+  const step = Math.max(1, Math.ceil((max - min) / ticks));
+  function tick(value, threshold = false) {
+    const py = y(value);
+    line(ctx, left, py, right, py, threshold ? '#b2996d' : value ? '#222a39' : '#52617b', threshold ? [5, 4] : []);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = threshold ? '#f5c27e' : '#9daac0';
+    ctx.fillText(signed(value, 0, z ? ' Z' : ''), right + 5, py);
+  }
+  for (let i = Math.ceil(min / step); i <= Math.floor(max / step); i++) {
+    if (!z || Math.abs(Math.abs(i * step) - 2) * (bottom - top) / (max - min) > 14) tick(i * step);
+  }
+  if (z) { tick(-2, true); tick(2, true); }
+  const intervals = clamp(Math.floor(width / 85), 1, 12);
+  for (let i = 0; i <= intervals; i++) {
+    const slot = Math.round(i * last / intervals);
+    line(ctx, x(slot), top, x(slot), bottom, '#222a39');
+    ctx.textAlign = i === 0 ? 'left' : i === intervals ? 'right' : 'center';
+    ctx.fillStyle = '#9daac0';
+    ctx.fillText(shortRome(timeAt(slot)).slice(0, 5), x(slot), bottom + 12);
+  }
+  fields.forEach((field, j) => {
+    trace(ctx, 0, last, i => points[i]?.[field], x, y);
+    ctx.strokeStyle = tenorColors[j];
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    const i = cursor ?? last;
+    const value = points[i]?.[field];
+    if (Number.isFinite(value)) {
+      ctx.fillStyle = tenorColors[j];
+      ctx.beginPath();
+      ctx.arc(x(i), y(value), 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+  if (cursor != null) line(ctx, x(cursor), top, x(cursor), bottom, '#b8c5d5', [3, 3]);
+}
+
 function startApp() {
   const byId = id => document.getElementById(id);
   const alts = byId('alts');
@@ -450,7 +563,14 @@ function startApp() {
   const pinned = new Set();
   let symbols = [], cleared = [];
   let data, btcPrices, cursor, view, statusTimer, frame;
-  let mode = 'beta', group = 'All', count = 5, focus = '', split = 65;
+  const main = document.querySelector('main');
+  const wall = byId('wall');
+  const hud = byId('hud');
+  const mobile = matchMedia('(max-width: 1023px)');
+  const mobileGroups = ['AI', 'Memes', 'DeFi+Perps', 'L1', 'L2', 'Pay+PoW'];
+  let grid = false, tiles = [], activeTile;
+  let tab = 'radar', startSymbol, skew, skewCursor, baseline, skewLoading;
+  let mode = 'raw', group = 'All', count = 5, focus = '', split = 65;
   let start = 0, end = 0;
 
   function showStatus(message, temporary = false) {
@@ -488,6 +608,7 @@ function startApp() {
 
   function renderGroups() {
     const names = ['All', ...Object.keys(GROUPS)];
+    if (group.includes('+')) names.unshift(group);
     if (pinned.size) names.push('Pinned');
     if (symbols.some(coin => groupOf(coin) === 'Other')) names.push('Other');
     if (!names.includes(group)) group = 'All';
@@ -539,11 +660,19 @@ function startApp() {
     schedule();
   }
 
-  function buildModel() {
-    const result = computeRadar(data, start, mode, { last: end, group, pinned, count });
-    const series = chartSeries(result, group, pinned, focus);
+  function modelFor(name, compact) {
+    const result = computeRadar(data, start, mode, { last: end, group: name, pinned, count });
+    const series = chartSeries(result, name, pinned, compact ? '' : focus);
     const focused = series.find(row => row.selected);
-    view = { data, btcPrices, start, end, mode, series, focused };
+    return { data, btcPrices, start, end, mode, series, focused, compact, top: result.top };
+  }
+
+  function buildModel() {
+    if (grid) {
+      for (const tile of tiles) tile.view = modelFor(tile.name, true);
+      view = { data, btcPrices, start, end, mode };
+    } else view = modelFor(group, false);
+    const { focused } = view;
     const stamp = byId('stamp');
     stamp.textContent = shortRome(data.ts[start]);
     stamp.dateTime = new Date(data.ts[start] * 1000).toISOString();
@@ -556,10 +685,115 @@ function startApp() {
   function updateReadout() {
     const row = view.focused;
     const symbol = byId('symbol');
-    const value = row && signed(row.valueAt(cursor ?? end), 2, mode === 'raw' ? '%' : 'σ');
+    const value = row && signed(row.valueAt(cursor ?? end), 2, radarUnit(mode));
     const text = row ? `${row.coin} · ${value} · ${groupOf(row.coin)}` : `${group} · ${view.series.length} alts · 15m`;
     if (symbol.textContent !== text) symbol.textContent = text;
     symbol.style.color = row?.color ?? 'var(--muted)';
+  }
+
+  function altText(row) {
+    return row.coin + ' ' + signed(row.curve?.[(cursor ?? end) - start], 2, radarUnit(mode));
+  }
+
+  function renderHud() {
+    hud.hidden = cursor == null;
+    if (hud.hidden) return;
+    const price = btcPrices[cursor];
+    const change = signed(rawReturn(price, btcPrices[start]), 2, '%');
+    const bar = data.btc_ohlc?.[cursor];
+    const ohlc = bar ? bar.map((value, i) => 'OHLC'[i] + ' ' + priceText(value)).join('  ') : priceText(price);
+    const current = grid ? (activeTile ?? tiles[0]).view : view;
+    const rows = current.top.filter(row => row.coin !== current.focused?.coin);
+    if (current.focused) rows.unshift(current.focused);
+    const alt = rows.slice(0, mobile.matches ? 2 : 3).map(altText).join('  ·  ');
+    hud.textContent = [shortRome(data.ts[cursor]) + ' Rome  ·  BTC ' + change, ohlc, alt].filter(Boolean).join('\n');
+    hud.classList.toggle('flip', cursor < (start + end) / 2);
+  }
+
+  function isolate(name) {
+    group = name;
+    focus = '';
+    setGrid(false);
+    renderGroups();
+  }
+
+  function setGrid(enabled) {
+    grid = enabled;
+    cursor = null;
+    activeTile = null;
+    main.classList.toggle('is-grid', enabled);
+    pressed('layout', enabled ? 'grid' : 'single');
+    const names = mobile.matches ? mobileGroups : Object.keys(GROUPS);
+    tiles = enabled ? names.map(name => {
+      const tile = document.createElement('div');
+      tile.className = 'tile';
+      const button = document.createElement('button');
+      button.setAttribute('aria-label', 'Expand ' + name);
+      const size = document.createElement('small');
+      size.textContent = name.split('+').reduce((n, key) => n + GROUPS[key].length, 0);
+      const value = document.createElement('span');
+      button.append(name, size, value);
+      button.addEventListener('click', () => isolate(name));
+      const canvas = document.createElement('canvas');
+      canvas.setAttribute('aria-label', name + ' performance');
+      tile.append(button, canvas);
+      const entry = { name, tile, canvas, value };
+      attachChart(canvas, entry);
+      return entry;
+    }) : [];
+    wall.replaceChildren(...tiles.map(entry => entry.tile));
+    schedule();
+  }
+  mobile.addEventListener('change', () => { if (grid) setGrid(true); });
+
+  function switchTab(value) {
+    tab = value;
+    cursor = skewCursor = null;
+    main.classList.toggle('is-skew', tab === 'skew');
+    pressed('tabs', tab);
+    showStatus('');
+    if (tab === 'skew') loadSkew();
+    else {
+      if (data) renderGroups();
+      if (!data || Date.now() / 1000 - data.generated_at_s >= 900) load();
+    }
+    schedule();
+  }
+
+  async function loadSkew() {
+    if (skewLoading) return;
+    skewLoading = true;
+    if (!skew) byId('skew-time').textContent = 'Loading…';
+    try {
+      const response = await fetch('./btc_skew.json', { cache: 'no-store' });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      skew = decodeSkew(await response.json());
+      skewCursor = null;
+      pressed('baseline', baseline ?? skew.baseline);
+      if (tab === 'skew') showStatus('');
+      schedule(false);
+    } catch (error) {
+      if (!skew) byId('skew-time').textContent = 'Unavailable';
+      if (tab === 'skew') showStatus(`Skew refresh failed (${error.message}).${skew ? ' Showing last loaded data.' : ''}`);
+    } finally {
+      skewLoading = false;
+    }
+  }
+
+  function renderSkew() {
+    const index = skewCursor ?? skew.points.length - 1;
+    byId('skew-time').textContent = shortRome(skew.timeAt(index)) + ' Rome';
+    for (const id of ['rr', 'z']) {
+      const key = id === 'rr' ? 'skew' : 'z' + (baseline ?? skew.baseline);
+      const values = byId(id + '-values');
+      values.replaceChildren(...tenors.map((tenor, i) => {
+        const label = document.createElement('span');
+        label.style.color = tenorColors[i];
+        label.textContent = tenor.toUpperCase() + '  ' + skewValue(skew.points[index]?.[key + '_' + tenor], id === 'z');
+        return label;
+      }));
+      drawSkew(byId(id), skew, key, skewCursor);
+    }
   }
 
   function syncRange() {
@@ -583,14 +817,29 @@ function startApp() {
     if (frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
+      if (tab === 'skew') {
+        if (skew) renderSkew();
+        return;
+      }
       if (!data) return;
       if (!view) {
         buildModel();
         syncRange();
       }
       view.cursor = cursor;
-      updateReadout();
-      drawPane(alts, false, view);
+      if (grid) {
+        for (const tile of tiles) {
+          tile.view.cursor = cursor;
+          drawPane(tile.canvas, false, tile.view);
+          const leader = tile.view.top[0];
+          tile.value.textContent = leader ? altText(leader) : '';
+          tile.value.style.color = tile.view.series.find(row => row.coin === leader?.coin)?.color ?? '';
+        }
+      } else {
+        updateReadout();
+        drawPane(alts, false, view);
+      }
+      renderHud();
       drawPane(btc, true, view);
     });
   }
@@ -614,6 +863,10 @@ function startApp() {
       data = next;
       btcPrices = data.btc_ohlc?.map(bar => bar[3]) ?? data.coins.BTC.closes;
       symbols = Object.keys(data.coins).filter(coin => coin !== 'BTC').sort();
+      if (!previous && symbols.includes(startSymbol)) {
+        group = groupOf(startSymbol);
+        focus = startSymbol;
+      }
       for (const coin of pinned) if (!symbols.includes(coin)) pinned.delete(coin);
       cleared = cleared.filter(coin => symbols.includes(coin));
       if (followBot) reset();
@@ -624,11 +877,11 @@ function startApp() {
       renderGroups();
       renderSheet();
       byId('copy').disabled = false;
-      showStatus('');
+      if (tab === 'radar') showStatus('');
       freshness();
       drawOverview(overview, btcPrices);
     } catch (error) {
-      showStatus(`Refresh failed (${error.message}).${data ? ' Showing last loaded data.' : ''}`);
+      if (tab === 'radar') showStatus(`Refresh failed (${error.message}).${data ? ' Showing last loaded data.' : ''}`);
       if (!data) byId('freshness').textContent = 'Data unavailable';
     } finally {
       refresh.disabled = false;
@@ -673,9 +926,14 @@ function startApp() {
       schedule();
     });
   }
+  select('tabs', switchTab);
+  select('layout', value => setGrid(value === 'grid'));
+  select('baseline', value => { baseline = value; });
   select('modes', value => { mode = value; });
   select('groups', value => {
+    const leavingPair = group.includes('+') && group !== value;
     group = value;
+    if (leavingPair) renderGroups();
     focus = '';
     cursor = null;
     byId('groups').querySelector(`[data-value="${group}"]`).scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -724,18 +982,40 @@ function startApp() {
     setRange(left, left + width);
   }
 
-  function attachChart(canvas) {
+  function attachChart(canvas, tile) {
+    const isSkew = canvas.id === 'rr' || canvas.id === 'z';
+    const ready = () => isSkew ? skew : data;
     const pointers = new Map();
     let drag, pinch, holdTimer, tap;
     const localX = event => event.clientX - canvas.getBoundingClientRect().left;
-    const bounds = () => plotBounds(canvas.getBoundingClientRect().width);
+    const bounds = () => (isSkew ? skewBounds : plotBounds)(canvas.getBoundingClientRect().width);
+    function inspect(x) {
+      if (isSkew) {
+        const { left, right } = bounds();
+        skewCursor = Math.round(clamp((x - left) / (right - left), 0, 1) * (skew.points.length - 1));
+        schedule(false);
+      } else {
+        activeTile = tile;
+        selectCursor(fraction(x));
+      }
+    }
+    function clearCursor() {
+      if (isSkew) skewCursor = null;
+      else cursor = null;
+      schedule(false);
+    }
+    canvas.addEventListener('pointerleave', () => {
+      if (!pointers.size) clearCursor();
+    });
+    canvas.addEventListener('blur', clearCursor);
+    canvas.addEventListener('contextmenu', event => event.preventDefault());
     function fraction(x) {
       const { left, right } = bounds();
       const pitch = (right - left) / (end - start + 1);
       return clamp((x - left - pitch / 2) / Math.max(1, right - left - pitch), 0, 1);
     }
-    function beginDrag(x, pan = false) {
-      drag = { x, start, end, pan, hold: false };
+    function beginDrag(x, y, pan = false) {
+      drag = { x, y, start, end, pan, hold: false };
     }
     function beginPinch() {
       const [a, b] = pointers.values();
@@ -745,27 +1025,29 @@ function startApp() {
     }
 
     canvas.addEventListener('pointerdown', event => {
-      if (!data || event.button !== 0 || pointers.size >= 2) return;
+      if (!ready() || event.button !== 0 || pointers.size >= 2) return;
       const x = localX(event);
       pointers.set(event.pointerId, x);
       canvas.setPointerCapture(event.pointerId);
       clearTimeout(holdTimer);
       if (pointers.size === 2) {
-        beginPinch();
+        clearCursor();
+        if (isSkew) drag.pan = true;
+        else beginPinch();
         return;
       }
-      beginDrag(x);
-      if (event.pointerType === 'mouse') selectCursor(fraction(x));
+      beginDrag(x, event.clientY);
+      if (event.pointerType === 'mouse') inspect(x);
       else holdTimer = setTimeout(() => {
         drag.hold = true;
-        selectCursor(fraction(x));
-      }, 300);
+        inspect(x);
+      }, 250);
     });
     canvas.addEventListener('pointermove', event => {
-      if (!data) return;
+      if (!ready()) return;
       const x = localX(event);
       if (!pointers.has(event.pointerId)) {
-        if (!pointers.size && event.pointerType === 'mouse') selectCursor(fraction(x));
+        if (!pointers.size && event.pointerType === 'mouse') inspect(x);
         return;
       }
       pointers.set(event.pointerId, x);
@@ -775,10 +1057,11 @@ function startApp() {
         return;
       }
       const dx = x - drag.x;
-      if (drag.hold) selectCursor(fraction(x));
-      else if (drag.pan || Math.abs(dx) >= 5) {
+      if (drag.hold && pointers.size === 1) inspect(x);
+      else if (drag.pan || Math.hypot(dx, event.clientY - drag.y) >= 6) {
         clearTimeout(holdTimer);
         drag.pan = true;
+        if (isSkew) return;
         const { left, right } = bounds();
         const shift = Math.round(dx * (drag.end - drag.start + 1) / (right - left));
         cursor = null;
@@ -788,12 +1071,16 @@ function startApp() {
     function release(event) {
       if (!pointers.has(event.pointerId)) return;
       clearTimeout(holdTimer);
-      const wasPinching = Boolean(pinch);
       pointers.delete(event.pointerId);
       pinch = null;
-      if (pointers.size) beginDrag(pointers.values().next().value, true);
-      else if (!wasPinching && !drag.pan && !drag.hold && event.type === 'pointerup') {
+      if (pointers.size) beginDrag(pointers.values().next().value, event.clientY, true);
+      else if (isSkew || drag.hold || event.type !== 'pointerup') clearCursor();
+      else if (!drag.pan) {
         const x = localX(event), y = event.clientY - canvas.getBoundingClientRect().top;
+        if (tile) {
+          isolate(tile.name);
+          return;
+        }
         if (tap && event.timeStamp - tap.time < 320 && Math.hypot(x - tap.x, y - tap.y) < 24) {
           tap = null;
           reset();
@@ -807,10 +1094,10 @@ function startApp() {
     }
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(type, release);
     canvas.addEventListener('dblclick', () => {
-      if (data) reset();
+      if (!isSkew && data) reset();
     });
     canvas.addEventListener('wheel', event => {
-      if (!data) return;
+      if (isSkew || !data) return;
       event.preventDefault();
       const f = fraction(localX(event));
       const span = end - start;
@@ -819,7 +1106,7 @@ function startApp() {
       selectCursor(f);
     }, { passive: false });
     canvas.addEventListener('keydown', event => {
-      if (!data) return;
+      if (!ready()) return;
       if (canvas === alts && view?.series.length && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
         event.preventDefault();
         const coins = view.series.map(row => row.coin).sort();
@@ -831,7 +1118,11 @@ function startApp() {
       }
       if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
       event.preventDefault();
-      cursor = clamp((cursor ?? end) + (event.key === 'ArrowLeft' ? -1 : 1), start, end);
+      const delta = event.key === 'ArrowLeft' ? -1 : 1;
+      if (isSkew) {
+        const last = skew.points.length - 1;
+        skewCursor = clamp((skewCursor ?? last) + delta, 0, last);
+      } else cursor = clamp((cursor ?? end) + delta, start, end);
       schedule(false);
     });
   }
@@ -904,12 +1195,13 @@ function startApp() {
 
   attachChart(alts);
   attachChart(btc);
+  attachChart(byId('rr'));
+  attachChart(byId('z'));
   const observer = new ResizeObserver(() => {
-    if (!data) return;
-    drawOverview(overview, btcPrices);
+    if (data && tab === 'radar') drawOverview(overview, btcPrices);
     schedule(false);
   });
-  for (const element of [alts, btc, overview]) observer.observe(element);
+  for (const element of [alts, btc, overview, byId('rr'), byId('z')]) observer.observe(element);
 
   function initTelegram() {
     const webApp = window.Telegram?.WebApp;
@@ -921,10 +1213,15 @@ function startApp() {
       }
     }
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initTelegram, { once: true });
-  else initTelegram();
-  load();
-  setInterval(load, 15 * 60 * 1000);
+  function initialize() {
+    initTelegram();
+    const route = parseStart(window.Telegram?.WebApp?.initDataUnsafe?.start_param, location.search);
+    startSymbol = route.symbol;
+    switchTab(route.tab);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialize, { once: true });
+  else initialize();
+  setInterval(() => tab === 'skew' ? loadSkew() : load(), 15 * 60 * 1000);
   setInterval(freshness, 15 * 1000);
 }
 

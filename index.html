@@ -7,37 +7,71 @@
   <title>Crypto Radar · 15m</title>
   <link rel="icon" href="data:,">
   <link rel="preconnect" href="https://telegram.org">
-  <link rel="stylesheet" href="./style.css?v=16898bd58c93">
+  <link rel="stylesheet" href="./style.css?v=d078e328b1f9">
   <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script type="module" src="./app.js?v=7f6fbe74ff92"></script>
+  <script type="module" src="./app.js?v=1942a219d9ba"></script>
 </head>
 <body>
   <main>
     <header class="toolbar" aria-label="Chart controls">
+      <nav id="tabs" class="segmented" aria-label="View">
+        <button data-value="radar" aria-pressed="true">Radar</button>
+        <button data-value="skew" aria-pressed="false">Skew</button>
+      </nav>
       <div id="modes" class="segmented" role="group" aria-label="Normalization">
-        <button data-value="raw" aria-pressed="false">Raw</button>
+        <button data-value="raw" aria-pressed="true">Raw</button>
+        <button data-value="beta" aria-pressed="false">Beta</button>
         <button data-value="vol" aria-pressed="false">Vol</button>
-        <button data-value="beta" aria-pressed="true">β+Vol</button>
+        <button data-value="betaVol" aria-pressed="false">β+Vol</button>
       </div>
       <div class="anchor">
-        <time id="stamp" title="Leftmost bar in Europe/Rome">Loading…</time>
+        <button id="copy" aria-label="Copy anchor command" title="Copy /anchor for the leftmost bar in Rome" disabled>
+          <time id="stamp">Loading…</time>
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+            <rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M3 11H2V2h9v1"/>
+          </svg>
+          <span>Copy</span>
+        </button>
         <button id="reset" aria-label="Reset to bot anchor" disabled>↺</button>
       </div>
       <div class="actions">
-        <button id="copy" aria-label="Copy anchor command" disabled>Copy</button>
         <button id="open-sheet" aria-haspopup="dialog" aria-label="Search and pin symbols">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="10" cy="10" r="7"/><path d="M15 15l6 6" stroke-linecap="round"/>
           </svg>
         </button>
       </div>
+      <div id="baseline" role="group" aria-label="Rolling Z baseline">
+        <span>Baseline</span>
+        <div class="segmented">
+          <button data-value="30" aria-pressed="false">30d</button>
+          <button data-value="60" aria-pressed="false">60d</button>
+        </div>
+      </div>
     </header>
+    <div id="layout" class="segmented" role="group" aria-label="Radar layout">
+      <button data-value="single" aria-pressed="true">Single</button>
+      <button data-value="grid" aria-pressed="false">Grid</button>
+    </div>
     <section id="panes" aria-label="Synchronized 15-minute charts">
       <canvas id="alts" tabindex="0" aria-label="Alt performance. Left and right move the crosshair. Up and down select a ticker.">Alt performance chart</canvas>
       <div id="readout"><span id="symbol" aria-live="polite"></span><button id="pin" hidden>Pin</button></div>
       <div id="splitter" tabindex="0" role="separator" aria-label="Alt pane height" aria-orientation="horizontal"
         aria-valuemin="40" aria-valuemax="80" aria-valuenow="65" aria-controls="alts btc"><span></span></div>
       <canvas id="btc" tabindex="0" aria-label="BTC/USDT. Left and right move the crosshair.">Bitcoin price chart</canvas>
+      <div id="wall"></div>
+      <div id="hud" hidden></div>
+    </section>
+    <section id="skew" aria-label="BTC risk reversals">
+      <div class="skew-heading">
+        <strong>BTC · RR Skew</strong>
+        <time id="skew-time"></time>
+      </div>
+      <div id="rr-values" class="values"></div>
+      <canvas id="rr" tabindex="0" aria-label="7D and 30D RR skew"></canvas>
+      <div class="skew-heading"><strong>Rolling Z-score</strong><span>±2 Z</span></div>
+      <div id="z-values" class="values"></div>
+      <canvas id="z" tabindex="0" aria-label="7D and 30D rolling Z-scores"></canvas>
     </section>
     <nav id="groups" aria-label="Isolate group"></nav>
     <div id="range" role="group" aria-label="Time range scrubber">

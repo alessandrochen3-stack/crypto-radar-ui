@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   GROUPS, anchorCommand, botViewport, chartSeries, computeRadar, factorIndex,
-  groupOf, placeLabels, priceBounds, validate, vrs,
+  decodeSkew, groupOf, parseStart, placeLabels, priceBounds, skewValue, validate, vrs,
 } from '../app.js';
 
 const closeTo = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-10,
@@ -40,7 +40,7 @@ test('Vol uses the coin and BTC daily total sigmas from the anchor slot', () => 
 });
 
 test('Beta+Vol uses residual sigma and excludes BTC', () => {
-  const result = computeRadar(data, 0, 'beta');
+  const result = computeRadar(data, 0, 'betaVol');
   const expected = (Math.log(1.25) - 1.5 * Math.log(1.10)) / .1;
   closeTo(coin(result).endVal, expected);
   closeTo(coin(result).curve[0], 0);
@@ -69,7 +69,7 @@ test('vRS uses the 0.25 day floor and elapsed candle time above it', () => {
 });
 
 test('PNUT, missing anchor closes, and missing sigma stay out of normalized curves and highlights', () => {
-  for (const mode of ['vol', 'beta']) {
+  for (const mode of ['vol', 'betaVol']) {
     const result = computeRadar(data, 0, mode);
     for (const name of ['PNUT', 'GAP', 'NOSIG']) {
       assert.equal(coin(result, name).stale, true);
@@ -102,7 +102,8 @@ test('Viewport rebase selects the visible left bar and its latest available fact
   const expected = {
     raw: (125 / 115 - 1) * 100,
     vol: Math.log(125 / 115) / .2,
-    beta: (Math.log(125 / 115) - 1.5 * Math.log(110 / 105)) / .1,
+    beta: (Math.log(125 / 115) - 1.5 * Math.log(110 / 105)) * 100,
+    betaVol: (Math.log(125 / 115) - 1.5 * Math.log(110 / 105)) / .1,
   };
   for (const mode of Object.keys(expected)) {
     const window = computeRadar(snapshot, 2, mode);
@@ -113,7 +114,7 @@ test('Viewport rebase selects the visible left bar and its latest available fact
   }
   const exact = computeRadar(snapshot, 3, 'vol');
   closeTo(coin(exact).endVal, Math.log(125 / 120) / .4);
-  const noPriorSlot = computeRadar({ ...snapshot, factor_ts: [3000, 3600] }, 2, 'beta');
+  const noPriorSlot = computeRadar({ ...snapshot, factor_ts: [3000, 3600] }, 2, 'betaVol');
   assert.equal(coin(noPriorSlot).curve, null);
 });
 
@@ -209,4 +210,70 @@ test('Only absent OHLC falls back to closes. Reject malformed, inverted or misal
     .map(bar => [bar, ...bars.slice(1)])]) {
     assert.throws(() => validate({ ...snapshot, btc_ohlc: invalid }), /Unexpected radar data/);
   }
+});
+
+test('Beta is the lagged BTC residual in percent, independent of both sigmas', () => {
+  const result = computeRadar(data, 0, 'beta');
+  assert.equal(result.benchmark, null);
+  closeTo(coin(result).curve[0], 0);
+  closeTo(coin(result).curve[1], 100 * (Math.log(1.1) - 1.5 * Math.log(1.03)));
+  closeTo(coin(result, 'NOSIG').endVal, 100 * (Math.log(1.2) - 1.5 * Math.log(1.1)));
+  assert.equal(coin(result, 'PNUT').curve, null);
+  assert.equal(coin(result).vrs, null);
+});
+
+test('Beta rejects future or missing coefficients and breaks across missing BTC closes', () => {
+  const coins = { ...data.coins, ALT: meta([100, 101, 102], { beta: [null, 1] }) };
+  assert.equal(coin(computeRadar({ ...data, coins }, 0, 'beta')).curve, null);
+  assert.equal(coin(computeRadar({ ...data, factor_ts: [1000, 1800] }, 0, 'beta')).curve, null);
+  coins.BTC = meta([100, null, 102]);
+  const row = coin(computeRadar({ ...data, coins }, 0, 'beta'), 'NOSIG');
+  assert.ok(Number.isNaN(row.curve[1]));
+  assert.ok(Number.isFinite(row.endVal));
+});
+
+test('Mobile combined groups isolate the union, with no extra symbols', () => {
+  const coins = { BTC: data.coins.BTC };
+  for (const name of Object.values(GROUPS).flat()) coins[name] = data.coins.ALT;
+  for (const group of ['DeFi+Perps', 'Pay+PoW']) {
+    const { rows } = computeRadar({ ...data, coins }, 0, 'raw', { group });
+    assert.deepEqual(rows.map(row => row.coin).sort(), group.split('+').flatMap(key => GROUPS[key]).sort());
+  }
+});
+
+test('Telegram start parameter wins, with a case-insensitive URL fallback', () => {
+  assert.deepEqual(parseStart('tao', '?startapp=skew'), { tab: 'radar', symbol: 'TAO' });
+  assert.deepEqual(parseStart('SKEW', '?startapp=SOL'), { tab: 'skew' });
+  assert.deepEqual(parseStart(undefined, '?startapp=sKeW'), { tab: 'skew' });
+  assert.deepEqual(parseStart(' ', '?foo=1&startapp=sol'), { tab: 'radar', symbol: 'SOL' });
+  assert.deepEqual(parseStart(undefined, ''), { tab: 'radar', symbol: '' });
+});
+
+const skewSnapshot = {
+  schema_version: 1,
+  latest: { z30_7d: null, z30_30d: null, z60_7d: 0.123, z60_30d: 0 },
+  series: {
+    start_s: 900, step_s: 1800, scale: 1000,
+    columns: ['skew_7d', 'z30_7d', 'z60_7d', 'skew_30d', 'z30_30d', 'z60_30d'],
+    rows: [[0, -6000, 0, 340, -8900, 100, -16], [2, -6410, null, 123, -8762, null, 0]],
+  },
+};
+
+test('Skew decodes scaled rows, leaving gaps and explicit nulls distinct from zero', () => {
+  const { points, timeAt } = decodeSkew(skewSnapshot);
+  assert.equal(timeAt(2), 4500);
+  assert.equal(points[0].z30_7d, 0);
+  assert.equal(points[1], undefined);
+  assert.equal(points[2].z30_7d, null);
+  assert.equal(points[2].skew_30d, -8.762);
+  assert.equal(points[2].z60_7d, 0.123);
+  assert.equal(skewValue(points[2].z30_30d, true), 'n/a (<99% cov)');
+  assert.equal(skewValue(points[2].z60_30d, true), '0.00 Z');
+});
+
+test('Skew prefers live 30d including zero and otherwise selects 60d', () => {
+  assert.equal(decodeSkew(skewSnapshot).baseline, '60');
+  const latest = { ...skewSnapshot.latest, z30_7d: 0 };
+  assert.equal(decodeSkew({ ...skewSnapshot, latest }).baseline, '30');
+  assert.throws(() => decodeSkew({ ...skewSnapshot, series: { ...skewSnapshot.series, columns: [] } }));
 });
