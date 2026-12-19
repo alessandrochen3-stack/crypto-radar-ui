@@ -17,7 +17,7 @@ const data = {
   coins: {
     BTC: meta([100, 103, 110], { s_tot: [.08, .3] }),
     ALT: meta([100, 110, 125]),
-    PNUT: meta([100, 100, 100], { stale: true }),
+    STALE: meta([100, 100, 100], { stale: true }),
     GAP: meta([null, 100, 120]),
     NOSIG: meta([100, 102, 120], { s_tot: [null, .2], s_res: [null, .1] }),
   },
@@ -28,7 +28,7 @@ test('Raw % includes BTC, supports stale prices, and leaves vRS blank', () => {
   const result = computeRadar(data, 0, 'raw');
   closeTo(coin(result).endVal, 25);
   closeTo(result.benchmark.endVal, 10);
-  assert.equal(coin(result, 'PNUT').endVal, 0);
+  assert.equal(coin(result, 'STALE').endVal, 0);
   assert.equal(coin(result).vrs, null);
 });
 
@@ -68,10 +68,10 @@ test('vRS uses the 0.25 day floor and elapsed candle time above it', () => {
   assert.equal(vrs(null, 4), null);
 });
 
-test('PNUT, missing anchor closes, and missing sigma stay out of normalized curves and highlights', () => {
+test('Stale prices, missing anchor closes, and missing sigma stay out of normalized curves and highlights', () => {
   for (const mode of ['vol', 'betaVol']) {
     const result = computeRadar(data, 0, mode);
-    for (const name of ['PNUT', 'GAP', 'NOSIG']) {
+    for (const name of ['STALE', 'GAP', 'NOSIG']) {
       assert.equal(coin(result, name).stale, true);
       assert.equal(coin(result, name).curve, null);
       assert.equal(coin(result, name).endVal, null);
@@ -144,17 +144,17 @@ test('Moving either handle recomputes visible returns, ranks and the copy timest
   assert.equal(anchorCommand(snapshot.ts[later.i0]), '/anchor 01-01 01:30');
 });
 
-test('Eight groups cover the 62 live alts once each, with future symbols in Other', () => {
-  const universe = 'AAVE ADA AIXBT ALGO APT ARB ASTER ATOM AVAX BCH BNB BONK CRV DOGE DOT ENA ETC ETHFI FARTCOIN FIL FLOKI GRASS HBAR HYPE ICP INJ JTO JUP KAITO LDO LINK LIT LTC MON MOODENG NEAR ONDO OP PENDLE PENGU PEPE PNUT POL PUMP RENDER S SHIB SOL STX SUI TAO TIA TRUMP UNI VIRTUAL WIF WLD XLM XPL XRP ZEC ZRO'.split(' ');
+test('Eight groups cover the 61 live alts once each, with future symbols in Other', () => {
+  const universe = 'AAVE ADA AIXBT ALGO APT ARB ASTER ATOM AVAX BCH BNB BONK CRV DOGE DOT ENA ETC ETHFI FARTCOIN FIL FLOKI GRASS HBAR HYPE ICP INJ JTO JUP KAITO LDO LINK LIT LTC MON MOODENG NEAR ONDO OP PENDLE PENGU PEPE POL PUMP RENDER S SHIB SOL STX SUI TAO TIA TRUMP UNI VIRTUAL WIF WLD XLM XPL XRP ZEC ZRO'.split(' ');
   assert.deepEqual(Object.keys(GROUPS), ['AI', 'Memes', 'DeFi', 'L1', 'L2', 'Perps', 'PoW', 'Pay']);
-  assert.deepEqual(Object.values(GROUPS).map(group => group.length), [8, 12, 10, 14, 7, 4, 4, 3]);
+  assert.deepEqual(Object.values(GROUPS).map(group => group.length), [8, 11, 10, 14, 7, 4, 4, 3]);
   const mapped = Object.values(GROUPS).flat();
-  assert.equal(new Set(mapped).size, 62);
+  assert.equal(new Set(mapped).size, 61);
   assert.deepEqual(mapped.sort(), universe);
   assert.equal(groupOf('LINK'), 'L2');
   assert.equal(groupOf('NEW'), 'Other');
   const other = computeRadar(data, 0, 'raw', { group: 'Other' });
-  assert.deepEqual(other.rows.map(row => row.coin), ['ALT', 'GAP', 'NOSIG']);
+  assert.deepEqual(other.rows.map(row => row.coin), ['ALT', 'STALE', 'GAP', 'NOSIG']);
 });
 
 test('All highlights only the requested extremes and pins, isolated small groups use distinct hues', () => {
@@ -218,7 +218,7 @@ test('Beta is the lagged BTC residual in percent, independent of both sigmas', (
   closeTo(coin(result).curve[0], 0);
   closeTo(coin(result).curve[1], 100 * (Math.log(1.1) - 1.5 * Math.log(1.03)));
   closeTo(coin(result, 'NOSIG').endVal, 100 * (Math.log(1.2) - 1.5 * Math.log(1.1)));
-  assert.equal(coin(result, 'PNUT').curve, null);
+  assert.equal(coin(result, 'STALE').curve, null);
   assert.equal(coin(result).vrs, null);
 });
 

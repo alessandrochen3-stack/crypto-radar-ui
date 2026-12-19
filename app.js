@@ -5,7 +5,7 @@ const ROME = new Intl.DateTimeFormat('en-GB', {
 });
 export const GROUPS = {
   AI: ['AIXBT', 'FIL', 'GRASS', 'KAITO', 'RENDER', 'TAO', 'VIRTUAL', 'WLD'],
-  Memes: ['BONK', 'DOGE', 'FARTCOIN', 'FLOKI', 'MOODENG', 'PENGU', 'PEPE', 'PNUT', 'PUMP', 'SHIB', 'TRUMP', 'WIF'],
+  Memes: ['BONK', 'DOGE', 'FARTCOIN', 'FLOKI', 'MOODENG', 'PENGU', 'PEPE', 'PUMP', 'SHIB', 'TRUMP', 'WIF'],
   DeFi: ['AAVE', 'CRV', 'ENA', 'ETHFI', 'JTO', 'JUP', 'LDO', 'ONDO', 'PENDLE', 'UNI'],
   L1: ['ADA', 'ALGO', 'APT', 'ATOM', 'AVAX', 'BNB', 'DOT', 'HBAR', 'ICP', 'MON', 'NEAR', 'S', 'SOL', 'SUI'],
   L2: ['ARB', 'LINK', 'OP', 'POL', 'STX', 'TIA', 'ZRO'],
