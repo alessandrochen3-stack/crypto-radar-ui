@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  GROUPS, anchorCommand, botViewport, chartSeries, computeRadar, factorIndex,
+  setGroups, stitchFour, fourFactors, GROUPS, anchorCommand, botViewport, chartSeries, computeRadar, factorIndex,
   decodeSkew, groupOf, parseStart, placeLabels, priceBounds, skewValue, validate, vrs,
 } from '../app.js';
 
@@ -144,13 +144,13 @@ test('Moving either handle recomputes visible returns, ranks and the copy timest
   assert.equal(anchorCommand(snapshot.ts[later.i0]), '/anchor 01-01 01:30');
 });
 
-test('Eight groups cover the 61 live alts once each, with future symbols in Other', () => {
-  const universe = 'AAVE ADA AIXBT ALGO APT ARB ASTER ATOM AVAX BCH BNB BONK CRV DOGE DOT ENA ETC ETHFI FARTCOIN FIL FLOKI GRASS HBAR HYPE ICP INJ JTO JUP KAITO LDO LINK LIT LTC MON MOODENG NEAR ONDO OP PENDLE PENGU PEPE POL PUMP RENDER S SHIB SOL STX SUI TAO TIA TRUMP UNI VIRTUAL WIF WLD XLM XPL XRP ZEC ZRO'.split(' ');
-  assert.deepEqual(Object.keys(GROUPS), ['AI', 'Memes', 'DeFi', 'L1', 'L2', 'Perps', 'PoW', 'Pay']);
-  assert.deepEqual(Object.values(GROUPS).map(group => group.length), [8, 11, 10, 14, 7, 4, 4, 3]);
-  const mapped = Object.values(GROUPS).flat();
-  assert.equal(new Set(mapped).size, 61);
-  assert.deepEqual(mapped.sort(), universe);
+setGroups({
+  AI: ['AIXBT', ...Array.from({ length: 7 }, (_, i) => 'A' + i)],
+  DeFi: ['JUP', 'UNI', 'D1', 'D2'], L2: ['LINK'], Perps: ['P1', 'P2'],
+  PoW: ['W1', 'W2'], Pay: ['X1', 'X2', 'X3', 'XRP'],
+});
+
+test('Feed groups map each ticker with future symbols in Other', () => {
   assert.equal(groupOf('LINK'), 'L2');
   assert.equal(groupOf('NEW'), 'Other');
   const other = computeRadar(data, 0, 'raw', { group: 'Other' });
@@ -276,4 +276,35 @@ test('Skew prefers live 30d including zero and otherwise selects 60d', () => {
   const latest = { ...skewSnapshot.latest, z30_7d: 0 };
   assert.equal(decodeSkew({ ...skewSnapshot, latest }).baseline, '30');
   assert.throws(() => decodeSkew({ ...skewSnapshot, series: { ...skewSnapshot.series, columns: [] } }));
+});
+
+test('4H stitch excludes boundary, combines OHLC and keeps source immutable', () => {
+  const h = { ts: [0], btc_ohlc: [[1, 2, 1, 2]], coins: { BTC: meta([2]), ALT: meta([4]) } };
+  const m = { ts: [14400, 15300, 16200], btc_ohlc: [[1, 99, 1, 2], [2, 5, 2, 4], [4, 6, 3, 5]],
+    coins: { BTC: meta([2, 4, 5]), ALT: meta([4, 6, 8]) } };
+  const live = stitchFour(h, m);
+  assert.deepEqual(live.ts, [0, 14400]);
+  assert.deepEqual(live.btc_ohlc.at(-1), [2, 6, 2, 5]);
+  assert.deepEqual(live.coins.ALT.closes, [4, 8]);
+  const closed = stitchFour(h, { ...m, ts: [14400] });
+  assert.equal(closed.live, false);
+  assert.deepEqual(closed.btc_ohlc, [[1, 2, 1, 2]]);
+});
+
+test('4H beta, vol and residual use 42 returns ending at viewport anchor', () => {
+  const prices = f => {
+    const p = [1, 100];
+    for (let i = 0; i < 43; i++) p.push(p.at(-1) * Math.exp(f(i)));
+    return p;
+  };
+  const btc = prices(i => (i % 2 ? 1 : -1) * 0.01);
+  const alt = prices(i => (i % 2 ? 1 : -1) * 0.02 + (i % 6 - i % 2 - 2) * 0.001);
+  const [beta, vol, res] = fourFactors(btc, alt, 43);
+  closeTo(beta, 2);
+  closeTo(vol, 0.02 * 1.4826 * Math.sqrt(6));
+  closeTo(res, 0.002 * 1.4826 * Math.sqrt(6));
+  const snapshot = { four: true, ts: btc.map((_, i) => i * 14400), coins: { BTC: meta(btc), ALT: meta(alt) } };
+  for (const [mode, expected] of [['beta', -0.2], ['vol', -0.022 / vol], ['betaVol', -0.002 / res]]) {
+    closeTo(computeRadar(snapshot, 43, mode).rows[0].endVal, expected);
+  }
 });

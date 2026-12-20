@@ -3,17 +3,15 @@ const ROME = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
-export const GROUPS = {
-  AI: ['AIXBT', 'FIL', 'GRASS', 'KAITO', 'RENDER', 'TAO', 'VIRTUAL', 'WLD'],
-  Memes: ['BONK', 'DOGE', 'FARTCOIN', 'FLOKI', 'MOODENG', 'PENGU', 'PEPE', 'PUMP', 'SHIB', 'TRUMP', 'WIF'],
-  DeFi: ['AAVE', 'CRV', 'ENA', 'ETHFI', 'JTO', 'JUP', 'LDO', 'ONDO', 'PENDLE', 'UNI'],
-  L1: ['ADA', 'ALGO', 'APT', 'ATOM', 'AVAX', 'BNB', 'DOT', 'HBAR', 'ICP', 'MON', 'NEAR', 'S', 'SOL', 'SUI'],
-  L2: ['ARB', 'LINK', 'OP', 'POL', 'STX', 'TIA', 'ZRO'],
-  Perps: ['ASTER', 'HYPE', 'INJ', 'LIT'],
-  PoW: ['BCH', 'ETC', 'LTC', 'ZEC'],
-  Pay: ['XLM', 'XPL', 'XRP'],
-};
-const groupBySymbol = new Map(Object.entries(GROUPS).flatMap(([name, coins]) => coins.map(coin => [coin, name])));
+export let GROUPS = {};
+const groupBySymbol = new Map();
+export function setGroups(groups) {
+  GROUPS = groups;
+  groupBySymbol.clear();
+  for (const [name, members] of Object.entries(groups)) {
+    for (const coin of members) groupBySymbol.set(coin, name);
+  }
+}
 export const groupOf = coin => groupBySymbol.get(coin) ?? 'Other';
 const LEADERS = ['#00e676', '#26a69a', '#4dd0e1', '#80cbc4', '#a5d6a7', '#38dba9', '#77efbb', '#48b9b0'];
 const LAGGARDS = ['#ff5252', '#ff7043', '#ff8a65', '#ef9a9a', '#ffab91', '#ff657f', '#ff9966', '#ffb2b9'];
@@ -55,17 +53,70 @@ export function anchorCommand(timestamp) {
   return `/anchor ${romeTime(timestamp, true)}`;
 }
 
-export function botViewport({ ts, anchor }) {
+export function botViewport({ ts, anchor, four }) {
   const end = ts.length - 1;
+  if (four) return { start: Math.max(0, end - 125), end };
   return { start: atOrBefore(ts, Number.isFinite(anchor.ts) ? anchor.ts : ts[end] - DAY), end };
+}
+
+const FOUR = 14400;
+
+export function stitchFour(history, latest) {
+  const boundary = history.ts.at(-1) + FOUR;
+  const first = latest.ts.findIndex(t => t > boundary);
+  const ts = history.ts.slice();
+  const btc_ohlc = history.btc_ohlc.slice();
+  const live = first >= 0;
+  if (live) {
+    const bars = latest.btc_ohlc.slice(first);
+    ts.push(boundary);
+    btc_ohlc.push([bars[0][0], Math.max(...bars.map(b => b[1])),
+      Math.min(...bars.map(b => b[2])), bars.at(-1)[3]]);
+  }
+  const coins = {};
+  for (const [coin, meta] of Object.entries(latest.coins)) {
+    const closes = history.coins[coin].closes;
+    if (closes.length !== history.ts.length) throw new Error('Invalid 4H series');
+    coins[coin] = { ...meta, stale: false, closes: live ? [...closes, meta.closes.at(-1)] : closes };
+  }
+  return { ...latest, ts, btc_ohlc, coins, four: true, live };
+}
+
+function sigma(values) {
+  const median = a => {
+    a.sort((x, y) => x - y);
+    return (a[20] + a[21]) / 2;
+  };
+  const center = median(values.slice());
+  return 1.4826 * Math.sqrt(6) * median(values.map(v => Math.abs(v - center)));
+}
+
+export function fourFactors(btc, prices, anchor) {
+  // At the left history edge use the first complete window for normalization.
+  const end = Math.max(42, anchor);
+  const returns = series => {
+    const r = [];
+    for (let i = end - 41; i <= end; i++) {
+      if (!positive(series[i]) || !positive(series[i - 1])) return [];
+      r.push(Math.log(series[i] / series[i - 1]));
+    }
+    return r;
+  };
+  const x = returns(btc), y = returns(prices);
+  if (!x.length || !y.length) return [null, null, null];
+  const mean = a => a.reduce((sum, v) => sum + v, 0) / a.length;
+  const mx = mean(x), my = mean(y);
+  const variance = mean(x.map(v => (v - mx) ** 2));
+  const beta = clamp(mean(x.map((v, i) => (v - mx) * (y[i] - my))) / variance, 0.3, 3);
+  return [beta, sigma(y), sigma(y.map((v, i) => v - beta * x[i]))];
 }
 
 export function computeRadar(data, i0, mode, {
   last = data.ts.length - 1, group = 'All', pinned = new Set(), count = 5,
 } = {}) {
   const { ts, factor_ts, coins } = data;
-  const k = factorIndex(factor_ts, ts[i0]);
-  const lagged = factor_ts[k] <= ts[i0];
+  const k = data.four ? -1 : factorIndex(factor_ts, ts[i0]);
+  const lagged = !data.four && factor_ts[k] <= ts[i0];
   const btc = coins.BTC.closes;
   const residualize = mode === 'beta' || mode === 'betaVol';
   const groups = group.split('+');
@@ -84,9 +135,9 @@ export function computeRadar(data, i0, mode, {
     } else if (group !== 'All' && (group === 'Pinned' ? !pinned.has(coin) : !groups.includes(groupOf(coin)))) continue;
     const c = meta.closes;
     const start = c[i0];
-    const beta = lagged ? meta.beta[k] : null;
-    const total = lagged ? meta.s_tot[k] : null;
-    const residual = lagged ? meta.s_res[k] : null;
+    const [beta, total, residual] = data.four && mode !== 'raw'
+      ? fourFactors(btc, c, i0)
+      : lagged ? [meta.beta[k], meta.s_tot[k], meta.s_res[k]] : [null, null, null];
     const stale = meta.stale || !positive(start) || (mode === 'vol' && !positive(total)) ||
       (residualize && (!Number.isFinite(beta) || !positive(btc[i0]))) ||
       (mode === 'betaVol' && !positive(residual));
@@ -562,6 +613,7 @@ function startApp() {
   const status = byId('status');
   const pinned = new Set();
   let symbols = [], cleared = [];
+  let latest, history, pending, wantFour = false;
   let data, btcPrices, cursor, view, statusTimer, frame;
   const main = document.querySelector('main');
   const wall = byId('wall');
@@ -676,6 +728,7 @@ function startApp() {
     const stamp = byId('stamp');
     stamp.textContent = shortRome(data.ts[start]);
     stamp.dateTime = new Date(data.ts[start] * 1000).toISOString();
+    pressed('presets', String((end - start + 1) / 6));
     byId('reset').disabled = atBot();
     byId('pin').hidden = !focused;
     byId('pin').setAttribute('aria-pressed', pinned.has(focus));
@@ -686,7 +739,7 @@ function startApp() {
     const row = view.focused;
     const symbol = byId('symbol');
     const value = row && signed(row.valueAt(cursor ?? end), 2, radarUnit(mode));
-    const text = row ? `${row.coin} · ${value} · ${groupOf(row.coin)}` : `${group} · ${view.series.length} alts · 15m`;
+    const text = row ? `${row.coin} · ${value} · ${groupOf(row.coin)}` : `${group} · ${view.series.length} alts · ${data.four ? "4H" : "15m"}`;
     if (symbol.textContent !== text) symbol.textContent = text;
     symbol.style.color = row?.color ?? 'var(--muted)';
   }
@@ -706,7 +759,7 @@ function startApp() {
     const rows = current.top.filter(row => row.coin !== current.focused?.coin);
     if (current.focused) rows.unshift(current.focused);
     const alt = rows.slice(0, mobile.matches ? 2 : 3).map(altText).join('  ·  ');
-    hud.textContent = [shortRome(data.ts[cursor]) + ' Rome  ·  BTC ' + change, ohlc, alt].filter(Boolean).join('\n');
+    hud.textContent = [(data.live && cursor === data.ts.length - 1 ? "● Live · " : "") + shortRome(data.ts[cursor]) + ' Rome  ·  BTC ' + change, ohlc, alt].filter(Boolean).join('\n');
     hud.classList.toggle('flip', cursor < (start + end) / 2);
   }
 
@@ -730,7 +783,7 @@ function startApp() {
       const button = document.createElement('button');
       button.setAttribute('aria-label', 'Expand ' + name);
       const size = document.createElement('small');
-      size.textContent = name.split('+').reduce((n, key) => n + GROUPS[key].length, 0);
+      size.textContent = name.split('+').reduce((n, key) => n + (GROUPS[key]?.length ?? 0), 0);
       const value = document.createElement('span');
       button.append(name, size, value);
       button.addEventListener('click', () => isolate(name));
@@ -851,6 +904,51 @@ function startApp() {
     byId('freshness').classList.toggle('late', minutes > 20);
   }
 
+  async function timeframe(four, refreshing = false) {
+    wantFour = four;
+    if (!latest) return;
+    let message = '';
+    if (four) {
+      try {
+        if (!history || latest.ts.at(-1) >= history.last_closed_ts + FOUR) {
+          showStatus('Loading 4H…');
+          pending ??= fetch('./latest_4h.json?t=' + Date.now(), { cache: 'no-store' })
+            .then(response => {
+              if (!response.ok) throw new Error('4H unavailable');
+              return response.json();
+            }).finally(() => { pending = null; });
+          const next = await pending;
+          if (!wantFour) return;
+          if (next.ts.length !== 360 || next.ts.at(-1) + FOUR !== next.last_closed_ts ||
+              next.last_closed_ts % FOUR !== 0 || !next.ts.every((t, i) => t === next.ts[0] + FOUR * i) ||
+              next.btc_ohlc.length !== 360 || !next.btc_ohlc.every(validCandle)) throw new Error('Invalid history');
+          history = next;
+        }
+        if (latest.ts.at(-1) > history.last_closed_ts + FOUR) throw new Error('Stale history');
+        data = stitchFour(history, latest);
+      } catch {
+        if (!wantFour) return;
+        history = null;
+        wantFour = false;
+        message = '4H unavailable. Showing 15m.';
+      }
+    }
+    if (!wantFour) data = latest;
+    pressed('timeframe', wantFour ? '4h' : '15m');
+    byId('presets').hidden = !wantFour;
+    byId('live').hidden = !data.live;
+    btcPrices = data.coins.BTC.closes;
+    if (!refreshing) reset();
+    drawOverview(overview, btcPrices);
+    if (tab === 'radar') showStatus(message);
+  }
+
+  byId('timeframe').addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (button) timeframe(button.dataset.value === '4h');
+  });
+  select('presets', days => setRange(data.ts.length - Number(days) * 6, data.ts.length - 1));
+
   async function load() {
     if (refresh.disabled) return;
     refresh.disabled = true;
@@ -860,7 +958,11 @@ function startApp() {
       const next = validate(await response.json());
       const previous = data;
       const followBot = !previous || atBot();
-      data = next;
+      latest = next;
+      setGroups(next.groups);
+      if (wantFour) await timeframe(true, true);
+      else data = next;
+      if (grid && !previous) setGrid(true);
       btcPrices = data.btc_ohlc?.map(bar => bar[3]) ?? data.coins.BTC.closes;
       symbols = Object.keys(data.coins).filter(coin => coin !== 'BTC').sort();
       if (!previous && symbols.includes(startSymbol)) {
@@ -869,15 +971,17 @@ function startApp() {
       }
       for (const coin of pinned) if (!symbols.includes(coin)) pinned.delete(coin);
       cleared = cleared.filter(coin => symbols.includes(coin));
-      if (followBot) reset();
+      if (followBot || previous.four !== data.four) reset();
       else {
         const right = end === previous.ts.length - 1 ? data.ts.length - 1 : atOrBefore(data.ts, previous.ts[end]);
-        setRange(atOrBefore(data.ts, previous.ts[start]), right);
+        const left = data.four && end === previous.ts.length - 1
+          ? right - (end - start) : atOrBefore(data.ts, previous.ts[start]);
+        setRange(left, right);
       }
       renderGroups();
       renderSheet();
       byId('copy').disabled = false;
-      if (tab === 'radar') showStatus('');
+      if (tab === 'radar' && !previous?.four) showStatus('');
       freshness();
       drawOverview(overview, btcPrices);
     } catch (error) {
