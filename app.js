@@ -114,11 +114,12 @@ export function fourFactors(btc, prices, anchor) {
 export function computeRadar(data, i0, mode, {
   last = data.ts.length - 1, group = 'All', pinned = new Set(), count = 5,
 } = {}) {
+  if (mode !== 'vol' && mode !== 'betaVol') mode = 'raw';
   const { ts, factor_ts, coins } = data;
   const k = data.four ? -1 : factorIndex(factor_ts, ts[i0]);
   const lagged = !data.four && factor_ts[k] <= ts[i0];
   const btc = coins.BTC.closes;
-  const residualize = mode === 'beta' || mode === 'betaVol';
+  const residualize = mode === 'betaVol';
   const groups = group.split('+');
   const btcLog = residualize ? new Float64Array(last - i0 + 1) : null;
   if (btcLog) {
@@ -152,7 +153,7 @@ export function computeRadar(data, i0, mode, {
         else if (mode === 'vol') curve[j] = Math.log(c[i] / start) / total;
         else {
           const excess = Math.log(c[i] / start) - beta * btcLog[j];
-          curve[j] = mode === 'beta' ? excess * 100 : excess / residual;
+          curve[j] = excess / residual;
         }
       }
     }
@@ -160,7 +161,7 @@ export function computeRadar(data, i0, mode, {
     const endVal = Number.isFinite(end) ? end : null;
     const row = {
       coin, meta, stale, beta, total, residual, raw, curve, endVal,
-      vrs: mode === 'raw' || mode === 'beta' ? null : vrs(endVal, (ts[last] - ts[i0]) / DAY),
+      vrs: mode === 'raw' ? null : vrs(endVal, (ts[last] - ts[i0]) / DAY),
     };
     if (coin === 'BTC') benchmark = row;
     else rows.push(row);
@@ -270,7 +271,7 @@ function surface(canvas) {
   return { ctx, width, height };
 }
 
-const radarUnit = mode => mode === 'raw' || mode === 'beta' ? '%' : 'σ';
+const radarUnit = mode => mode === 'raw' ? '%' : 'σ';
 
 function plotBounds(width) {
   return { left: 8, right: Math.max(9, width - (width < 1024 ? 58 : 78)) };

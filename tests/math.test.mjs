@@ -102,7 +102,6 @@ test('Viewport rebase selects the visible left bar and its latest available fact
   const expected = {
     raw: (125 / 115 - 1) * 100,
     vol: Math.log(125 / 115) / .2,
-    beta: (Math.log(125 / 115) - 1.5 * Math.log(110 / 105)) * 100,
     betaVol: (Math.log(125 / 115) - 1.5 * Math.log(110 / 105)) / .1,
   };
   for (const mode of Object.keys(expected)) {
@@ -212,24 +211,12 @@ test('Only absent OHLC falls back to closes. Reject malformed, inverted or misal
   }
 });
 
-test('Beta is the lagged BTC residual in percent, independent of both sigmas', () => {
-  const result = computeRadar(data, 0, 'beta');
-  assert.equal(result.benchmark, null);
-  closeTo(coin(result).curve[0], 0);
-  closeTo(coin(result).curve[1], 100 * (Math.log(1.1) - 1.5 * Math.log(1.03)));
-  closeTo(coin(result, 'NOSIG').endVal, 100 * (Math.log(1.2) - 1.5 * Math.log(1.1)));
-  assert.equal(coin(result, 'STALE').curve, null);
-  assert.equal(coin(result).vrs, null);
-});
-
-test('Beta rejects future or missing coefficients and breaks across missing BTC closes', () => {
-  const coins = { ...data.coins, ALT: meta([100, 101, 102], { beta: [null, 1] }) };
-  assert.equal(coin(computeRadar({ ...data, coins }, 0, 'beta')).curve, null);
-  assert.equal(coin(computeRadar({ ...data, factor_ts: [1000, 1800] }, 0, 'beta')).curve, null);
-  coins.BTC = meta([100, null, 102]);
-  const row = coin(computeRadar({ ...data, coins }, 0, 'beta'), 'NOSIG');
-  assert.ok(Number.isNaN(row.curve[1]));
-  assert.ok(Number.isFinite(row.endVal));
+test('Legacy Beta mode falls back to Raw', () => {
+  const legacy = computeRadar(data, 0, 'beta');
+  const raw = computeRadar(data, 0, 'raw');
+  assert.deepEqual(legacy.benchmark, raw.benchmark);
+  assert.deepEqual(legacy.rows.map(({ curve, endVal, vrs }) => ({ curve, endVal, vrs })),
+    raw.rows.map(({ curve, endVal, vrs }) => ({ curve, endVal, vrs })));
 });
 
 test('Mobile combined groups isolate the union, with no extra symbols', () => {
@@ -304,7 +291,7 @@ test('4H beta, vol and residual use 42 returns ending at viewport anchor', () =>
   closeTo(vol, 0.02 * 1.4826 * Math.sqrt(6));
   closeTo(res, 0.002 * 1.4826 * Math.sqrt(6));
   const snapshot = { four: true, ts: btc.map((_, i) => i * 14400), coins: { BTC: meta(btc), ALT: meta(alt) } };
-  for (const [mode, expected] of [['beta', -0.2], ['vol', -0.022 / vol], ['betaVol', -0.002 / res]]) {
+  for (const [mode, expected] of [['vol', -0.022 / vol], ['betaVol', -0.002 / res]]) {
     closeTo(computeRadar(snapshot, 43, mode).rows[0].endVal, expected);
   }
 });
