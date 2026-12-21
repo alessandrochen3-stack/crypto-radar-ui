@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   setGroups, stitchFour, fourFactors, GROUPS, anchorCommand, botViewport, chartSeries, computeRadar, factorIndex,
-  decodeSkew, groupOf, parseStart, placeLabels, priceBounds, skewValue, validate, vrs,
+  btcReference, clampGridBtcRatio, isDoubleTap, decodeSkew, groupOf, parseStart, placeLabels, priceBounds, skewValue, validate, vrs,
 } from '../app.js';
 
 const closeTo = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-10,
@@ -324,4 +324,60 @@ test('A three-day window scales daily total and residual sigma by square root of
     closeTo(coin(computeRadar(snapshot, start, 'vol')).endVal, totalReturn / (total * Math.sqrt(3)));
     closeTo(coin(computeRadar(snapshot, start, 'betaVol')).endVal, residualReturn / (residual * Math.sqrt(3)));
   }
+});
+
+test('BTC reference uses OHLC closes, with a zero residual curve', () => {
+  const market = { ...data, btc_ohlc: [100, 105, 120].map(c => [c, c, c, c]) };
+  const raw = btcReference(market, 1, 2, 'raw');
+  assert.equal(raw[0], 0);
+  closeTo(raw[1], (120 / 105 - 1) * 100);
+  assert.deepEqual([...btcReference(market, 1, 2, 'betaVol')], [0, 0]);
+  assert.ok(computeRadar(market, 1, 'raw').rows.every(row => row.coin !== 'BTC'));
+});
+
+for (const [label, step, four] of [['15m', 900, false], ['4H', 14400, true]]) {
+  test(`BTC Vol shares the alt horizon scale on ${label}`, () => {
+    const closes = Array.from({ length: 60 }, (_, i) => 100 + i + Math.sin(i));
+    const market = {
+      ts: closes.map((_, i) => i * step), four, factor_ts: [0],
+      btc_ohlc: closes.map(c => [c, c, c, c]),
+      coins: { BTC: meta(closes, { s_tot: [.2] }), ALT: meta(closes) },
+    };
+    const start = 42;
+    const daily = four ? fourFactors(closes, closes, start)[1] : .2;
+    for (const end of [start, start + 1, start + 12]) {
+      const expected = Math.log(closes[end] / closes[start]) /
+        (daily * Math.sqrt(Math.max(end - start, 1) * step / 86400));
+      const reference = btcReference(market, start, end, 'vol');
+      closeTo(reference.at(-1), expected);
+      closeTo(reference.at(-1), coin(computeRadar(market, start, 'vol', { last: end })).endVal);
+    }
+  });
+}
+
+test('BTC Vol estimates missing 15m daily sigma from a seven-day window', () => {
+  const closes = Array.from({ length: 673 }, (_, i) =>
+    100 * Math.exp(Math.floor(i / 2) * .01 + i % 2 * .002));
+  const market = {
+    ts: closes.map((_, i) => i * 900), factor_ts: [0],
+    btc_ohlc: closes.map(c => [c, c, c, c]),
+    coins: { BTC: meta(closes, { s_tot: [null] }) },
+  };
+  closeTo(btcReference(market, 0, 2, 'vol')[2],
+    .01 / (1.4826 * .003 * Math.sqrt(96) * Math.sqrt(2 / 96)));
+});
+
+test('Grid BTC split clamps at 15% and 55%', () => {
+  assert.deepEqual([.05, .15, .31, .55, .8].map(clampGridBtcRatio), [.15, .15, .31, .55, .55]);
+});
+
+test('Double tap requires nearby, timely taps without dragging', () => {
+  const first = { x: 10, y: 10, time: 100, type: 'touch' };
+  const second = { ...first, x: 16, y: 16, time: 399 };
+  assert.ok(isDoubleTap(first, second));
+  assert.ok(isDoubleTap(first, { ...second, x: 22, y: 10, time: 400 }));
+  assert.ok(!isDoubleTap(first, { ...second, time: 401 }));
+  assert.ok(!isDoubleTap(first, { ...second, x: 21, y: 21 }));
+  assert.ok(!isDoubleTap(first, { ...second, dragged: true }));
+  assert.ok(!isDoubleTap({ ...first, dragged: true }, second));
 });

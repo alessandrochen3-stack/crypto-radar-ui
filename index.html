@@ -7,9 +7,9 @@
   <title>Crypto Radar</title>
   <link rel="icon" href="data:,">
   <link rel="preconnect" href="https://telegram.org">
-  <link rel="stylesheet" href="./style.css?v=2636a3aefb1e">
+  <link rel="stylesheet" href="./style.css?v=5c85ca45f140">
   <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script type="module" src="./app.js?v=a6276d19cd3f"></script>
+  <script type="module" src="./app.js?v=27ce9a580821"></script>
 </head>
 <body>
   <main>
@@ -65,10 +65,10 @@
     <section id="panes" aria-label="Synchronized radar charts">
       <canvas id="alts" tabindex="0" aria-label="Alt performance. Left and right move the crosshair. Up and down select a ticker.">Alt performance chart</canvas>
       <div id="readout"><span id="symbol" aria-live="polite"></span><button id="pin" hidden>Pin</button></div>
+      <div id="wall"></div>
       <div id="splitter" tabindex="0" role="separator" aria-label="Alt pane height" aria-orientation="horizontal"
         aria-valuemin="40" aria-valuemax="80" aria-valuenow="65" aria-controls="alts btc"><span></span></div>
       <canvas id="btc" tabindex="0" aria-label="BTC/USDT. Left and right move the crosshair.">Bitcoin price chart</canvas>
-      <div id="wall"></div>
       <div id="hud" hidden></div>
     </section>
     <section id="skew" aria-label="BTC risk reversals">

@@ -82,33 +82,68 @@ export function stitchFour(history, latest) {
   return { ...latest, ts, btc_ohlc, coins, four: true, live };
 }
 
-function sigma(values) {
+function dailySigma(values, barsPerDay) {
   const median = a => {
     a.sort((x, y) => x - y);
-    return (a[20] + a[21]) / 2;
+    const middle = Math.floor(a.length / 2);
+    return a.length % 2 ? a[middle] : (a[middle - 1] + a[middle]) / 2;
   };
   const center = median(values.slice());
-  return 1.4826 * Math.sqrt(6) * median(values.map(v => Math.abs(v - center)));
+  return 1.4826 * Math.sqrt(barsPerDay) * median(values.map(v => Math.abs(v - center)));
+}
+
+function logReturns(series, anchor, count) {
+  // At the left history edge use the first complete window.
+  const end = Math.max(count, anchor);
+  const returns = [];
+  for (let i = end - count + 1; i <= end; i++) {
+    if (!positive(series[i]) || !positive(series[i - 1])) return [];
+    returns.push(Math.log(series[i] / series[i - 1]));
+  }
+  return returns;
 }
 
 export function fourFactors(btc, prices, anchor) {
-  // At the left history edge use the first complete window for normalization.
-  const end = Math.max(42, anchor);
-  const returns = series => {
-    const r = [];
-    for (let i = end - 41; i <= end; i++) {
-      if (!positive(series[i]) || !positive(series[i - 1])) return [];
-      r.push(Math.log(series[i] / series[i - 1]));
-    }
-    return r;
-  };
+  const returns = series => logReturns(series, anchor, 42);
   const x = returns(btc), y = returns(prices);
   if (!x.length || !y.length) return [null, null, null];
   const mean = a => a.reduce((sum, v) => sum + v, 0) / a.length;
   const mx = mean(x), my = mean(y);
   const variance = mean(x.map(v => (v - mx) ** 2));
   const beta = clamp(mean(x.map((v, i) => (v - mx) * (y[i] - my))) / variance, 0.3, 3);
-  return [beta, sigma(y), sigma(y.map((v, i) => v - beta * x[i]))];
+  return [beta, dailySigma(y, 6), dailySigma(y.map((v, i) => v - beta * x[i]), 6)];
+}
+
+const btcCloses = data => data.btc_ohlc?.map(bar => bar[3]) ?? data.coins.BTC.closes;
+const candlesPerDay = data => data.four ? DAY / FOUR : 96;
+
+function horizonScale(data, start, end) {
+  return Math.sqrt(Math.max((data.ts[end] - data.ts[start]) / DAY, 1 / candlesPerDay(data)));
+}
+
+export function btcReference(data, start, end, mode, prices = btcCloses(data)) {
+  const curve = new Float64Array(end - start + 1);
+  if (mode === 'betaVol') return curve;
+  if (!positive(prices[start])) return null;
+  let divisor = 1;
+  if (mode === 'vol') {
+    const barsPerDay = candlesPerDay(data);
+    const factor = data.four ? -1 : factorIndex(data.factor_ts, data.ts[start]);
+    let daily = data.factor_ts[factor] <= data.ts[start] ? data.coins.BTC.s_tot?.[factor] : null;
+    if (!positive(daily)) {
+      const count = Math.min(7 * barsPerDay, prices.length - 1);
+      const returns = logReturns(prices, start, count);
+      daily = returns.length ? dailySigma(returns, barsPerDay) : null;
+    }
+    if (!positive(daily)) return null;
+    divisor = daily * horizonScale(data, start, end);
+  }
+  for (let i = start; i <= end; i++) {
+    curve[i - start] = !positive(prices[i]) ? NaN : mode === 'vol'
+      ? Math.log(prices[i] / prices[start]) / divisor
+      : rawReturn(prices[i], prices[start]);
+  }
+  return curve;
 }
 
 export function computeRadar(data, i0, mode, {
@@ -120,9 +155,7 @@ export function computeRadar(data, i0, mode, {
   const lagged = !data.four && factor_ts[k] <= ts[i0];
   const btc = coins.BTC.closes;
   const residualize = mode === 'betaVol';
-  const barsPerDay = data.four ? DAY / FOUR : 96;
-  const elapsedDays = (ts[last] - ts[i0]) / DAY;
-  const horizonScale = Math.sqrt(Math.max(elapsedDays, 1 / barsPerDay));
+  const scale = horizonScale(data, i0, last);
   const groups = group.split('+');
   const btcLog = residualize ? new Float64Array(last - i0 + 1) : null;
   if (btcLog) {
@@ -153,10 +186,10 @@ export function computeRadar(data, i0, mode, {
         const j = i - i0;
         if (!positive(c[i])) curve[j] = NaN;
         else if (mode === 'raw') curve[j] = (c[i] / start - 1) * 100;
-        else if (mode === 'vol') curve[j] = Math.log(c[i] / start) / (total * horizonScale);
+        else if (mode === 'vol') curve[j] = Math.log(c[i] / start) / (total * scale);
         else {
           const excess = Math.log(c[i] / start) - beta * btcLog[j];
-          curve[j] = excess / (residual * horizonScale);
+          curve[j] = excess / (residual * scale);
         }
       }
     }
@@ -217,6 +250,15 @@ export function validate(data) {
 
 const fmt = (n, digits = 2) => Number.isFinite(n) ? n.toFixed(digits) : '—';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
+export const clampGridBtcRatio = ratio => clamp(ratio, .15, .55);
+
+export function isDoubleTap(first, second) {
+  if (!first || first.dragged || second.dragged || first.type !== second.type) return false;
+  const elapsed = second.time - first.time;
+  return elapsed >= 0 && elapsed <= 300 && Math.hypot(second.x - first.x, second.y - first.y) <= 12;
+}
+
 const MIN_SPAN = 1;
 const BTC_COLOR = '#63c9ff';
 const AXIS_FONT = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -244,9 +286,9 @@ function paddedBounds(min, max) {
   return { min: min - padding, max: max + padding };
 }
 
-function altBounds(series) {
+function altBounds(series, reference) {
   let min = 0, max = 0;
-  for (const { curve } of series) {
+  for (const { curve } of reference ? [...series, reference] : series) {
     for (const value of curve) {
       if (!Number.isFinite(value)) continue;
       min = Math.min(min, value);
@@ -350,14 +392,14 @@ function drawPane(canvas, isBtc, view) {
   const target = surface(canvas);
   if (!target) return;
   const { ctx, width, height } = target;
-  const { data, btcPrices, start, end, cursor, mode, series, focused } = view;
+  const { data, btcPrices, start, end, cursor, mode, series, focused, reference } = view;
   const { left, right } = plotBounds(width);
   const top = isBtc ? 30 : view.compact ? 11 : 36;
   const bottom = Math.max(top + 1, height - (isBtc ? 24 : 13));
   const pitch = (right - left) / (end - start + 1);
   const x = i => left + (i - start + .5) * pitch;
   const bars = data.btc_ohlc;
-  const { min, max } = isBtc ? priceBounds(bars, btcPrices, start, end) : altBounds(series);
+  const { min, max } = isBtc ? priceBounds(bars, btcPrices, start, end) : altBounds(series, reference);
   const y = value => bottom - (value - min) / (max - min) * (bottom - top);
   const unit = radarUnit(mode);
   const live = btcPrices.at(-1);
@@ -377,7 +419,8 @@ function drawPane(canvas, isBtc, view) {
     if (isBtc && Math.abs(py - liveY) < 17) continue;
     ctx.textAlign = 'right';
     ctx.fillStyle = '#8291a9';
-    ctx.fillText(isBtc ? priceText(value) : fmt(value, digits) + unit, right - 4, py, isBtc ? 74 : 42);
+    const label = mode === 'betaVol' && !tick ? (view.compact ? '0' : '0σ · BTC') : fmt(value, digits) + unit;
+    ctx.fillText(isBtc ? priceText(value) : label, right - 4, py, isBtc ? 74 : 58);
   }
   const intervals = Math.min(end - start, clamp(Math.floor((right - left) / 110), 1, 8));
   for (let i = 0; i <= intervals; i++) {
@@ -404,6 +447,15 @@ function drawPane(canvas, isBtc, view) {
       ctx.stroke();
     }
   } else {
+    if (reference) {
+      trace(ctx, start, end, reference.valueAt, x, y);
+      if (start === end) ctx.lineTo(x(start) + 2, y(0));
+      ctx.strokeStyle = reference.color;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
     for (const row of series) {
       trace(ctx, start, end, row.valueAt, x, y);
       ctx.strokeStyle = row.color;
@@ -446,10 +498,10 @@ function drawPane(canvas, isBtc, view) {
     return;
   }
 
-  const labels = placeLabels(series, y, top, bottom);
+  const labels = placeLabels(reference && !view.compact ? [...series, reference] : series, y, top, bottom);
   ctx.font = '600 10px system-ui, sans-serif';
   for (const { row, target, position } of labels) {
-    line(ctx, x(end), target, right, target, row.color);
+    line(ctx, x(end), target, right, target, row.color, row === reference ? [4, 3] : []);
     line(ctx, right, target, right + 5, position, row.color);
     badge(ctx, row.coin, right + 5, position, Math.min(55, width - right - 7), row.selected ? row.color : '#222d40',
       row.selected ? '#090f18' : row.color);
@@ -459,7 +511,7 @@ function drawPane(canvas, isBtc, view) {
     ctx.textAlign = 'left';
     ctx.fillText('No values here. Try Raw or another range.', left, (top + bottom) / 2, right - left);
   }
-  view.hit = { right, left, labels, pitch, x, y };
+  view.hit = { right, left, labels: labels.filter(label => label.row !== reference), pitch, x, y };
 }
 
 function tickerAt(view, px, py) {
@@ -627,6 +679,14 @@ function startApp() {
   let grid = false, tiles = [], activeTile;
   let tab = 'radar', startSymbol, skew, skewCursor, baseline, skewLoading;
   let mode = 'raw', group = 'All', count = 5, focus = '', split = 65;
+  const gridSplitKey = 'radar-grid-btc-ratio';
+  let gridBtcRatio = .25;
+  try {
+    const saved = Number(localStorage.getItem(gridSplitKey) ?? NaN);
+    if (Number.isFinite(saved)) gridBtcRatio = clampGridBtcRatio(saved);
+  } catch {
+    // Storage can be unavailable in embedded browsers.
+  }
   let start = 0, end = 0;
 
   function showStatus(message, temporary = false) {
@@ -716,18 +776,23 @@ function startApp() {
     schedule();
   }
 
-  function modelFor(name, compact) {
+  function modelFor(name, compact, reference) {
     const result = computeRadar(data, start, mode, { last: end, group: name, pinned, count });
     const series = chartSeries(result, name, pinned, compact ? '' : focus);
     const focused = series.find(row => row.selected);
-    return { data, btcPrices, start, end, mode, series, focused, compact, top: result.top };
+    return { data, btcPrices, start, end, mode, series, focused, compact, reference, top: result.top };
   }
 
   function buildModel() {
+    const curve = mode === 'betaVol' ? null : btcReference(data, start, end, mode, btcPrices);
+    const reference = curve && {
+      coin: 'BTC', curve, valueAt: i => curve[i - start], endVal: curve.at(-1),
+      color: 'rgba(245, 197, 66, 0.80)', priority: 5,
+    };
     if (grid) {
-      for (const tile of tiles) tile.view = modelFor(tile.name, true);
+      for (const tile of tiles) tile.view = modelFor(tile.name, true, reference);
       view = { data, btcPrices, start, end, mode };
-    } else view = modelFor(group, false);
+    } else view = modelFor(group, false, reference);
     const { focused } = view;
     const stamp = byId('stamp');
     stamp.textContent = shortRome(data.ts[start]);
@@ -775,27 +840,33 @@ function startApp() {
   }
 
   function setGrid(enabled) {
+    tileGesture?.clear();
     grid = enabled;
     cursor = null;
     activeTile = null;
     main.classList.toggle('is-grid', enabled);
     pressed('layout', enabled ? 'grid' : 'single');
+    updateSplit();
     const names = mobile.matches ? mobileGroups : Object.keys(GROUPS);
     tiles = enabled ? names.map(name => {
       const tile = document.createElement('div');
       tile.className = 'tile';
+      const header = document.createElement('div');
+      header.className = 'tile-header';
       const button = document.createElement('button');
+      button.textContent = '⤢';
       button.setAttribute('aria-label', 'Expand ' + name);
       const size = document.createElement('small');
       size.textContent = name.split('+').reduce((n, key) => n + (GROUPS[key]?.length ?? 0), 0);
       const value = document.createElement('span');
-      button.append(name, size, value);
+      header.append(name, size, value, button);
       button.addEventListener('click', () => isolate(name));
       const canvas = document.createElement('canvas');
       canvas.setAttribute('aria-label', name + ' performance');
-      tile.append(button, canvas);
+      tile.append(header, canvas);
       const entry = { name, tile, canvas, value };
       attachChart(canvas, entry);
+      attachTileExpand(entry, header);
       return entry;
     }) : [];
     wall.replaceChildren(...tiles.map(entry => entry.tile));
@@ -941,7 +1012,7 @@ function startApp() {
     pressed('timeframe', wantFour ? '4h' : '15m');
     byId('presets').hidden = !wantFour;
     byId('live').hidden = !data.live;
-    btcPrices = data.coins.BTC.closes;
+    btcPrices = btcCloses(data);
     if (!refreshing) reset();
     drawOverview(overview, btcPrices);
     if (tab === 'radar') showStatus(message);
@@ -967,7 +1038,7 @@ function startApp() {
       if (wantFour) await timeframe(true, true);
       else data = next;
       if (grid && !previous) setGrid(true);
-      btcPrices = data.btc_ohlc?.map(bar => bar[3]) ?? data.coins.BTC.closes;
+      btcPrices = btcCloses(data);
       symbols = Object.keys(data.coins).filter(coin => coin !== 'BTC').sort();
       if (!previous && symbols.includes(startSymbol)) {
         group = groupOf(startSymbol);
@@ -1090,6 +1161,62 @@ function startApp() {
     setRange(left, left + width);
   }
 
+  let tileGesture;
+  document.addEventListener('pointerdown', event => {
+    if (tileGesture && (!event.isPrimary || !tileGesture.tile.contains(event.target))) tileGesture.clear();
+  }, true);
+
+  function attachTileExpand(entry, header) {
+    const { tile, canvas, name, value } = entry;
+    let down, previous;
+    const point = event => ({
+      x: event.clientX, y: event.clientY, time: event.timeStamp, type: event.pointerType,
+    });
+    function ignored(event) {
+      if (event.target.closest('button') || event.target === value) return true;
+      const hit = entry.view?.hit;
+      if (event.target !== canvas || !hit) return false;
+      const box = canvas.getBoundingClientRect();
+      const x = event.clientX - box.left;
+      const y = event.clientY - box.top;
+      return x >= hit.right + 5 && hit.labels.some(label => Math.abs(label.position - y) <= 10);
+    }
+    function clear() {
+      down = previous = null;
+      if (tileGesture?.tile === tile) tileGesture = null;
+    }
+    tile.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0 || ignored(event)) {
+        clear();
+        return;
+      }
+      tileGesture = { tile, clear };
+      down = { ...point(event), id: event.pointerId };
+      if (header.contains(event.target)) header.setPointerCapture(event.pointerId);
+    });
+    tile.addEventListener('pointermove', event => {
+      if (down?.id === event.pointerId && Math.hypot(event.clientX - down.x, event.clientY - down.y) >= 6) clear();
+    });
+    tile.addEventListener('pointerup', event => {
+      if (down?.id !== event.pointerId) return;
+      const tap = point(event);
+      tap.dragged = Math.hypot(tap.x - down.x, tap.y - down.y) >= 6;
+      if (tap.dragged || tap.time - down.time >= 250 || ignored(event)) {
+        clear();
+        return;
+      }
+      down = null;
+      if (isDoubleTap(previous, tap)) {
+        clear();
+        isolate(name);
+      } else previous = tap;
+    });
+    tile.addEventListener('pointercancel', clear);
+    tile.addEventListener('lostpointercapture', event => {
+      if (down?.id === event.pointerId) clear();
+    });
+  }
+
   function attachChart(canvas, tile) {
     const isSkew = canvas.id === 'rr' || canvas.id === 'z';
     const ready = () => isSkew ? skew : data;
@@ -1186,7 +1313,7 @@ function startApp() {
       else if (!drag.pan) {
         const x = localX(event), y = event.clientY - canvas.getBoundingClientRect().top;
         if (tile) {
-          isolate(tile.name);
+          clearCursor();
           return;
         }
         if (tap && event.timeStamp - tap.time < 320 && Math.hypot(x - tap.x, y - tap.y) < 24) {
@@ -1202,7 +1329,7 @@ function startApp() {
     }
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(type, release);
     canvas.addEventListener('dblclick', () => {
-      if (!isSkew && data) reset();
+      if (!tile && !isSkew && data) reset();
     });
     canvas.addEventListener('wheel', event => {
       if (isSkew || !data) return;
@@ -1278,12 +1405,31 @@ function startApp() {
 
   const panes = byId('panes');
   const splitter = byId('splitter');
-  function resizeSplit(value) {
-    split = clamp(Math.round(value), 40, 80);
-    panes.style.setProperty('--alt', split + 'fr');
-    panes.style.setProperty('--btc', (100 - split) + 'fr');
-    splitter.setAttribute('aria-valuenow', split);
+  function updateSplit() {
+    const btcPercent = grid ? gridBtcRatio * 100 : 100 - split;
+    panes.style.setProperty('--alt', (100 - btcPercent) + 'fr');
+    panes.style.setProperty('--btc', btcPercent + 'fr');
+    splitter.setAttribute('aria-label', grid ? 'BTC pane height' : 'Alt pane height');
+    splitter.setAttribute('aria-controls', grid ? 'wall btc' : 'alts btc');
+    splitter.setAttribute('aria-valuemin', grid ? 15 : 40);
+    splitter.setAttribute('aria-valuemax', grid ? 55 : 80);
+    splitter.setAttribute('aria-valuenow', grid ? Math.round(btcPercent) : split);
     schedule(false);
+  }
+
+  function resizeSplit(value) {
+    if (grid) gridBtcRatio = clampGridBtcRatio(1 - value / 100);
+    else split = clamp(Math.round(value), 40, 80);
+    updateSplit();
+  }
+
+  function saveGridSplit() {
+    if (!grid) return;
+    try {
+      localStorage.setItem(gridSplitKey, gridBtcRatio);
+    } catch {
+      // Resizing still works without storage.
+    }
   }
   splitter.addEventListener('pointerdown', event => {
     if (event.button !== 0) return;
@@ -1295,10 +1441,16 @@ function startApp() {
     const handle = splitter.offsetHeight;
     resizeSplit((event.clientY - box.top - handle / 2) * 100 / Math.max(1, box.height - handle));
   });
+  splitter.addEventListener('lostpointercapture', saveGridSplit);
   splitter.addEventListener('keydown', event => {
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    resizeSplit({ ArrowUp: split - 2, ArrowDown: split + 2, Home: 40, End: 80 }[event.key]);
+    const altPercent = grid ? (1 - gridBtcRatio) * 100 : split;
+    resizeSplit({
+      ArrowUp: altPercent - 2, ArrowDown: altPercent + 2,
+      Home: grid ? 85 : 40, End: grid ? 45 : 80,
+    }[event.key]);
+    saveGridSplit();
   });
 
   attachChart(alts);
