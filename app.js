@@ -120,6 +120,7 @@ export function computeRadar(data, i0, mode, {
   const lagged = !data.four && factor_ts[k] <= ts[i0];
   const btc = coins.BTC.closes;
   const residualize = mode === 'betaVol';
+  const horizonScale = Math.sqrt(Math.max(1, last - i0));
   const groups = group.split('+');
   const btcLog = residualize ? new Float64Array(last - i0 + 1) : null;
   if (btcLog) {
@@ -150,10 +151,10 @@ export function computeRadar(data, i0, mode, {
         const j = i - i0;
         if (!positive(c[i])) curve[j] = NaN;
         else if (mode === 'raw') curve[j] = (c[i] / start - 1) * 100;
-        else if (mode === 'vol') curve[j] = Math.log(c[i] / start) / total;
+        else if (mode === 'vol') curve[j] = Math.log(c[i] / start) / (total * horizonScale);
         else {
           const excess = Math.log(c[i] / start) - beta * btcLog[j];
-          curve[j] = excess / residual;
+          curve[j] = excess / (residual * horizonScale);
         }
       }
     }
