@@ -120,7 +120,9 @@ export function computeRadar(data, i0, mode, {
   const lagged = !data.four && factor_ts[k] <= ts[i0];
   const btc = coins.BTC.closes;
   const residualize = mode === 'betaVol';
-  const horizonScale = Math.sqrt(Math.max(1, last - i0));
+  const barsPerDay = data.four ? DAY / FOUR : 96;
+  const elapsedDays = (ts[last] - ts[i0]) / DAY;
+  const horizonScale = Math.sqrt(Math.max(elapsedDays, 1 / barsPerDay));
   const groups = group.split('+');
   const btcLog = residualize ? new Float64Array(last - i0 + 1) : null;
   if (btcLog) {

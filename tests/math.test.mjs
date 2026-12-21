@@ -34,18 +34,18 @@ test('Raw % includes BTC, supports stale prices, and leaves vRS blank', () => {
 
 test('Vol scales the entire curve by the viewport horizon and anchor sigma', () => {
   const result = computeRadar(data, 0, 'vol');
-  closeTo(coin(result).endVal, Math.log(1.25) / (.2 * Math.sqrt(2)));
+  closeTo(coin(result).endVal, Math.log(1.25) / (.2 * Math.sqrt(2 / 96)));
   closeTo(coin(result).raw, 25);
-  closeTo(coin(result).curve[1], Math.log(1.10) / (.2 * Math.sqrt(2)));
-  closeTo(coin(computeRadar(data, 0, 'vol', { last: 1 })).endVal, Math.log(1.10) / .2);
+  closeTo(coin(result).curve[1], Math.log(1.10) / (.2 * Math.sqrt(2 / 96)));
+  closeTo(coin(computeRadar(data, 0, 'vol', { last: 1 })).endVal, Math.log(1.10) / (.2 * Math.sqrt(1 / 96)));
   closeTo(coin(computeRadar(data, 0, 'vol', { last: 0 })).endVal, 0);
-  closeTo(result.benchmark.endVal, Math.log(1.10) / (.08 * Math.sqrt(2)));
+  closeTo(result.benchmark.endVal, Math.log(1.10) / (.08 * Math.sqrt(2 / 96)));
 });
 
 test('Beta+Vol uses residual sigma and excludes BTC', () => {
   const result = computeRadar(data, 0, 'betaVol');
-  const expected = (Math.log(1.25) - 1.5 * Math.log(1.10)) / (.1 * Math.sqrt(2));
-  closeTo(coin(result).curve[1], (Math.log(1.10) - 1.5 * Math.log(1.03)) / (.1 * Math.sqrt(2)));
+  const expected = (Math.log(1.25) - 1.5 * Math.log(1.10)) / (.1 * Math.sqrt(2 / 96));
+  closeTo(coin(result).curve[1], (Math.log(1.10) - 1.5 * Math.log(1.03)) / (.1 * Math.sqrt(2 / 96)));
   closeTo(coin(result).endVal, expected);
   closeTo(coin(result).curve[0], 0);
   closeTo(coin(result).vrs, expected * 2);
@@ -59,7 +59,7 @@ test('lagged lookup uses exact or prior slot and never consumes future data', ()
   assert.equal(factorIndex([100, 200, 300], 200), 1);
   assert.equal(factorIndex([100, 200, 300], 999), 2);
   const exact = computeRadar(data, 1, 'vol');
-  closeTo(coin(exact).endVal, Math.log(125 / 110) / .4);
+  closeTo(coin(exact).endVal, Math.log(125 / 110) / (.4 * Math.sqrt(1 / 96)));
   const future = computeRadar({ ...data, factor_ts: [1000, 1800] }, 0, 'vol');
   assert.equal(coin(future).curve, null);
 });
@@ -105,8 +105,8 @@ test('Viewport rebase selects the visible left bar and its latest available fact
   };
   const expected = {
     raw: (125 / 115 - 1) * 100,
-    vol: Math.log(125 / 115) / (.2 * Math.sqrt(2)),
-    betaVol: (Math.log(125 / 115) - 1.5 * Math.log(110 / 105)) / (.1 * Math.sqrt(2)),
+    vol: Math.log(125 / 115) / (.2 * Math.sqrt(2 / 96)),
+    betaVol: (Math.log(125 / 115) - 1.5 * Math.log(110 / 105)) / (.1 * Math.sqrt(2 / 96)),
   };
   for (const mode of Object.keys(expected)) {
     const window = computeRadar(snapshot, 2, mode);
@@ -116,7 +116,7 @@ test('Viewport rebase selects the visible left bar and its latest available fact
     assert.ok(coin(window).curve.every(Number.isFinite));
   }
   const exact = computeRadar(snapshot, 3, 'vol');
-  closeTo(coin(exact).endVal, Math.log(125 / 120) / .4);
+  closeTo(coin(exact).endVal, Math.log(125 / 120) / (.4 * Math.sqrt(1 / 96)));
   const noPriorSlot = computeRadar({ ...snapshot, factor_ts: [3000, 3600] }, 2, 'betaVol');
   assert.equal(coin(noPriorSlot).curve, null);
 });
@@ -285,7 +285,7 @@ test('4H stitch excludes boundary, combines OHLC and keeps source immutable', ()
 test('4H beta, vol and residual use 42 returns ending at viewport anchor', () => {
   const prices = f => {
     const p = [1, 100];
-    for (let i = 0; i < 43; i++) p.push(p.at(-1) * Math.exp(f(i)));
+    for (let i = 0; i < 60; i++) p.push(p.at(-1) * Math.exp(f(i)));
     return p;
   };
   const btc = prices(i => (i % 2 ? 1 : -1) * 0.01);
@@ -295,17 +295,33 @@ test('4H beta, vol and residual use 42 returns ending at viewport anchor', () =>
   closeTo(vol, 0.02 * 1.4826 * Math.sqrt(6));
   closeTo(res, 0.002 * 1.4826 * Math.sqrt(6));
   const snapshot = { four: true, ts: btc.map((_, i) => i * 14400), coins: { BTC: meta(btc), ALT: meta(alt) } };
-  for (const [mode, expected] of [['vol', -0.022 / vol], ['betaVol', -0.002 / res]]) {
-    closeTo(computeRadar(snapshot, 43, mode).rows[0].endVal, expected);
+  for (const [mode, expected] of [['vol', -0.022 / (vol * Math.sqrt(1 / 6))], ['betaVol', -0.002 / (res * Math.sqrt(1 / 6))]]) {
+    closeTo(computeRadar(snapshot, 43, mode, { last: 44 }).rows[0].endVal, expected);
   }
 
   const [windowBeta, windowVol, windowRes] = fourFactors(btc, alt, 42);
-  const totalCurve = computeRadar(snapshot, 42, 'vol').rows[0].curve;
-  const residualCurve = computeRadar(snapshot, 42, 'betaVol').rows[0].curve;
+  const totalCurve = computeRadar(snapshot, 42, 'vol', { last: 44 }).rows[0].curve;
+  const residualCurve = computeRadar(snapshot, 42, 'betaVol', { last: 44 }).rows[0].curve;
   for (const i of [43, 44]) {
     const altReturn = Math.log(alt[i] / alt[42]);
     const btcReturn = Math.log(btc[i] / btc[42]);
-    closeTo(totalCurve[i - 42], altReturn / (windowVol * Math.sqrt(2)));
-    closeTo(residualCurve[i - 42], (altReturn - windowBeta * btcReturn) / (windowRes * Math.sqrt(2)));
+    closeTo(totalCurve[i - 42], altReturn / (windowVol * Math.sqrt(2 / 6)));
+    closeTo(residualCurve[i - 42], (altReturn - windowBeta * btcReturn) / (windowRes * Math.sqrt(2 / 6)));
+  }
+});
+
+test('A three-day window scales daily total and residual sigma by square root of three', () => {
+  for (const [four, seconds, bars] of [[false, 900, 288], [true, 14400, 18]]) {
+    const start = four ? 42 : 0;
+    const end = start + bars;
+    const ts = Array.from({ length: end + 1 }, (_, i) => i * seconds);
+    const btc = ts.map((_, i) => Math.exp(4 + 0.01 * (i % 2)));
+    const alt = ts.map((_, i) => Math.exp(4 + 0.02 * (i % 2) + 0.003 * (i % 3) + 0.01 * Math.max(0, i - start)));
+    const snapshot = { four, ts, factor_ts: [0], coins: { BTC: meta(btc), ALT: meta(alt) } };
+    const [beta, total, residual] = four ? fourFactors(btc, alt, start) : [1.5, .2, .1];
+    const totalReturn = Math.log(alt[end] / alt[start]);
+    const residualReturn = totalReturn - beta * Math.log(btc[end] / btc[start]);
+    closeTo(coin(computeRadar(snapshot, start, 'vol')).endVal, totalReturn / (total * Math.sqrt(3)));
+    closeTo(coin(computeRadar(snapshot, start, 'betaVol')).endVal, residualReturn / (residual * Math.sqrt(3)));
   }
 });
