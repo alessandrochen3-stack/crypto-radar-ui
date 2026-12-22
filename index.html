@@ -7,9 +7,9 @@
   <title>Crypto Radar</title>
   <link rel="icon" href="data:,">
   <link rel="preconnect" href="https://telegram.org">
-  <link rel="stylesheet" href="./style.css?v=hist-1">
+  <link rel="stylesheet" href="./style.css?v=range-2">
   <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script type="module" src="./app.js?v=hist-1"></script>
+  <script type="module" src="./app.js?v=range-2"></script>
 </head>
 <body>
   <main>
@@ -34,6 +34,7 @@
         <button id="reset" aria-label="Reset to bot anchor" disabled>↺</button>
       </div>
       <div class="actions">
+        <button id="coins" popovertarget="coin-menu">Coins</button>
         <button id="open-sheet" aria-haspopup="dialog" aria-label="Search and pin symbols">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="10" cy="10" r="7"/><path d="M15 15l6 6" stroke-linecap="round"/>
@@ -66,14 +67,14 @@
     <div id="hist-nav" aria-label="15m history">
       <div class="hist-controls">
         <div id="hist-width" class="segmented" role="group" aria-label="15m horizon">
-          <button data-value="2">2D</button><button data-value="3">3D</button>
-          <button data-value="5">5D</button><button data-value="7">7D</button>
+          <button data-value="1">1D</button><button data-value="2">2D</button><button data-value="3">3D</button>
+          <button data-value="5">5D</button><button data-value="7">7D</button><button data-value="14">14D</button><button data-value="30">30D</button>
         </div>
         <div class="segmented" role="group" aria-label="Step history">
           <button id="hist-back" aria-label="Previous half-window">◀</button>
           <button id="hist-forward" aria-label="Next half-window" disabled>▶</button>
         </div>
-        <input id="hist-date" type="date" aria-label="Jump to UTC date">
+        <button id="hist-date" popovertarget="calendar" aria-label="Choose UTC range">Range</button>
       </div>
       <div id="hist-summary" hidden>
         <small class="hist-pill">HIST</small>
@@ -83,7 +84,7 @@
     </div>
     <section id="panes" aria-label="Synchronized radar charts">
       <canvas id="alts" tabindex="0" aria-label="Alt performance. Left and right move the crosshair. Up and down select a ticker.">Alt performance chart</canvas>
-      <div id="readout"><span id="symbol" aria-live="polite"></span><button id="pin" hidden>Pin</button></div>
+      <div id="readout"><button id="auto-y" hidden>Auto Y</button><span id="symbol" aria-live="polite"></span><button id="pin" hidden>Pin</button><button id="hide" hidden aria-label="Hide selected coin">×</button></div>
       <div id="wall"></div>
       <div id="splitter" tabindex="0" role="separator" aria-label="Alt pane height" aria-orientation="horizontal"
         aria-valuemin="40" aria-valuemax="80" aria-valuenow="65" aria-controls="alts btc"><span></span></div>
@@ -111,6 +112,19 @@
     </div>
     <p id="status" role="status" aria-live="polite" hidden></p>
   </main>
+  <section id="coin-menu" popover aria-label="Coin visibility">
+    <button id="show-all">Show All</button>
+    <div id="coin-list"></div>
+  </section>
+  <section id="calendar" popover aria-label="UTC date range">
+    <div class="month"><button id="prev" aria-label="Previous month">◀</button><strong id="month"></strong><button id="next" aria-label="Next month">▶</button></div>
+    <div id="days"></div>
+    <div class="dates">
+      <label>From · UTC<input id="from" maxlength="10" placeholder="YYYY-MM-DD"></label>
+      <label>To · UTC<input id="to" maxlength="10" placeholder="YYYY-MM-DD"></label>
+    </div>
+    <div class="month"><small id="hint" aria-live="polite"></small><button id="switch-four" hidden>Switch to 4H</button><button id="apply">Apply</button></div>
+  </section>
   <dialog id="sheet" aria-labelledby="sheet-title">
     <div class="sheet-row">
       <h1 id="sheet-title">Search &amp; Pin</h1>

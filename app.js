@@ -177,7 +177,7 @@ export function btcReference(data, start, end, mode, prices = btcCloses(data)) {
 }
 
 export function computeRadar(data, i0, mode, {
-  last = data.ts.length - 1, group = 'All', pinned = new Set(), count = 5,
+  last = data.ts.length - 1, group = 'All', pinned = new Set(), count = 5, hidden = new Set(),
 } = {}) {
   if (mode !== 'vol' && mode !== 'betaVol') mode = 'raw';
   const { ts, factor_ts, coins } = data;
@@ -200,6 +200,7 @@ export function computeRadar(data, i0, mode, {
     if (coin === 'BTC') {
       if (residualize) continue;
     } else if (group !== 'All' && (group === 'Pinned' ? !pinned.has(coin) : !groups.includes(groupOf(coin)))) continue;
+    if (coin !== 'BTC' && hidden.has(coin)) continue;
     const c = meta.closes;
     const start = c[i0];
     const [beta, total, residual] = data.four && mode !== 'raw'
@@ -316,7 +317,19 @@ function paddedBounds(min, max) {
   return { min: min - padding, max: max + padding };
 }
 
-function altBounds(series, reference) {
+export function adjustY({ min, max }, dy, height, pan) {
+  const mid = (min + max) / 2;
+  const half = (max - min) / 2;
+  const shift = pan ? dy * 2 * half / height : 0;
+  const radius = pan ? half : half * Math.exp(clamp(dy / 150, -5, 5));
+  return { min: mid + shift - radius, max: mid + shift + radius };
+}
+
+export function retainY(domain, previous, next) {
+  return previous === next ? domain : null;
+}
+
+export function altBounds(series, reference) {
   let min = 0, max = 0;
   for (const { curve } of reference ? [...series, reference] : series) {
     for (const value of curve) {
@@ -429,7 +442,7 @@ function drawPane(canvas, isBtc, view) {
   const pitch = (right - left) / (end - start + 1);
   const x = i => left + (i - start + .5) * pitch;
   const bars = data.btc_ohlc;
-  const { min, max } = isBtc ? priceBounds(bars, btcPrices, start, end) : altBounds(series, reference);
+  const { min, max } = isBtc ? priceBounds(bars, btcPrices, start, end) : view.yOverride ?? altBounds(series, reference);
   const y = value => bottom - (value - min) / (max - min) * (bottom - top);
   const unit = radarUnit(mode);
   const markIndex = data.historical ? end : btcPrices.length - 1;
@@ -534,15 +547,19 @@ function drawPane(canvas, isBtc, view) {
   for (const { row, target, position } of labels) {
     line(ctx, x(end), target, right, target, row.color, row === reference ? [4, 3] : []);
     line(ctx, right, target, right + 5, position, row.color);
-    badge(ctx, row.coin, right + 5, position, Math.min(55, width - right - 7), row.selected ? row.color : '#222d40',
-      row.selected ? '#090f18' : row.color);
+    const removable = row !== reference && (row.selected || row.priority === 3 || row.coin === view.hover || view.pinned.has(row.coin));
+    const labelWidth = Math.min(55, width - right - 7);
+    const ink = row.selected ? '#090f18' : row.color;
+    badge(ctx, row.coin, right + 5, position, labelWidth - (removable ? 13 : 0),
+      row.selected ? row.color : '#222d40', ink);
+    if (removable) badge(ctx, '×', right + labelWidth - 8, position, 13, '#324669', '#dde8ff');
   }
   if (!series.length) {
     ctx.fillStyle = '#a4b1c6';
     ctx.textAlign = 'left';
     ctx.fillText('No values here. Try Raw or another range.', left, (top + bottom) / 2, right - left);
   }
-  view.hit = { right, left, labels: labels.filter(label => label.row !== reference), pitch, x, y };
+  view.hit = { min, max, height: bottom - top, right, left, labels: labels.filter(label => label.row !== reference), pitch, x, y };
 }
 
 function tickerAt(view, px, py) {
@@ -699,6 +716,40 @@ function startApp() {
   const refresh = byId('refresh');
   const status = byId('status');
   const pinned = new Set();
+  const hidden = new Set();
+  let yOverride = null, yContext;
+  function setY(domain) {
+    yOverride = domain;
+    byId('auto-y').hidden = !domain;
+    if (view) view.yOverride = domain;
+    schedule(false);
+  }
+  byId('auto-y').onclick = () => setY(null);
+  function toggleHidden(coin) {
+    if (!coin || coin === 'BTC') return;
+    if (!hidden.delete(coin)) hidden.add(coin);
+    if (focus === coin) focus = '';
+    cursor = null;
+    schedule();
+  }
+  byId('hide').onclick = () => toggleHidden(focus);
+  byId('show-all').onclick = () => { hidden.clear(); schedule(); };
+  byId('coin-list').onclick = event => toggleHidden(event.target.dataset.coin);
+  function renderCoins() {
+    const names = group.split('+');
+    const coins = Object.keys(data.coins).filter(coin => coin !== 'BTC' &&
+      (grid || group === 'All' || (group === 'Pinned' ? pinned.has(coin) : names.includes(groupOf(coin)))));
+    const n = coins.filter(coin => hidden.has(coin)).length;
+    byId('coins').textContent = n ? 'Hidden (' + n + ')' : 'Coins';
+    if (!byId('coin-menu').matches(':popover-open')) return;
+    byId('coin-list').replaceChildren(...coins.sort().map(coin => {
+      const button = document.createElement('button');
+      button.dataset.coin = button.textContent = coin;
+      button.setAttribute('aria-pressed', !hidden.has(coin));
+      return button;
+    }));
+  }
+  byId('coin-menu').ontoggle = () => { if (data) renderCoins(); };
   let symbols = [], cleared = [];
   let latest, history, pending, wantFour = false;
   let data, btcPrices, cursor, view, statusTimer, frame;
@@ -722,6 +773,7 @@ function startApp() {
   let indexRequest, archiveWeeks, archiveView = false, historyRequest = 0, deepLink;
   const shards = new Map();
   const dateJump = byId('hist-date');
+  dateJump.disabled = true;
 
   async function archiveIndex() {
     indexRequest ??= fetch(HIST_BASE + '/index.json', { cache: 'no-cache' })
@@ -734,7 +786,7 @@ function startApp() {
           throw new Error('Invalid archive index');
         }
         archiveWeeks = index.weeks.slice().sort((a, b) => a.start_ts - b.start_ts);
-        dateJump.min = utcDate(archiveWeeks[0].start_ts);
+        archiveMin = index.min_ts ?? archiveWeeks[0].start_ts;
         return archiveWeeks;
       }).catch(error => {
         indexRequest = null;
@@ -756,6 +808,7 @@ function startApp() {
         throw new Error('Invalid archive week');
       }
       shards.set(week.id, shard);
+      if (shards.size > 5) shards.delete(shards.keys().next().value);
     }
     return shards.get(week.id);
   }
@@ -778,7 +831,7 @@ function startApp() {
     try {
       const weeks = await archiveIndex();
       const last = latest.ts.at(-1);
-      const first = Math.min(weeks[0].start_ts, latest.ts[0]);
+      const first = archiveMin;
       const minimum = Math.min(first + span, last);
       right = clamp(right, minimum, last);
       let left = Math.max(first, right - span);
@@ -788,8 +841,12 @@ function startApp() {
         right = Math.max(minimum, lastArchived);
         left = Math.max(first, right - span);
       }
-      const selected = weeks.filter(week => week.start_ts <= right && week.end_ts >= left - 21600);
-      const loaded = await Promise.all(selected.map(loadShard));
+      const selected = weeks.filter(week => week.start_ts <= right && week.end_ts >= left);
+      const loaded = [];
+      for (let i = 0; i < selected.length; i += 5) {
+        loaded.push(...await Promise.all(selected.slice(i, i + 5).map(loadShard)));
+        if (request !== historyRequest) return;
+      }
       if (request !== historyRequest) return;
       archiveView = right < last || left < latest.ts[0];
       wantFour = false;
@@ -850,7 +907,7 @@ function startApp() {
 
   function setRange(left, right) {
     const last = data.ts.length - 1;
-    const span = clamp(Math.round(right - left), 0, last);
+    const span = clamp(Math.round(right - left), 0, data.four ? last : Math.min(last, 30 * 96 - 1));
     start = clamp(Math.round(left), 0, last - span);
     end = start + span;
     cursor = null;
@@ -912,13 +969,18 @@ function startApp() {
   }
 
   function modelFor(name, compact, reference) {
-    const result = computeRadar(data, start, mode, { last: end, group: name, pinned, count });
+    const result = computeRadar(data, start, mode, { last: end, group: name, pinned, count, hidden });
     const series = chartSeries(result, name, pinned, compact ? '' : focus);
     const focused = series.find(row => row.selected);
-    return { data, btcPrices, start, end, mode, series, focused, compact, reference, top: result.top };
+    return { data, btcPrices, start, end, mode, series, focused, compact, reference, pinned, yOverride: compact ? null : yOverride, top: result.top };
   }
 
   function buildModel() {
+    const context = [mode, !!data.four, group, grid].join('/');
+    yOverride = retainY(yOverride, yContext, context);
+    yContext = context;
+    byId('auto-y').hidden = !yOverride;
+    renderCoins();
     const curve = mode === 'betaVol' ? null : btcReference(data, start, end, mode, btcPrices);
     const reference = curve && {
       coin: 'BTC', curve, valueAt: i => curve[i - start], endVal: curve.at(-1),
@@ -934,17 +996,17 @@ function startApp() {
     stamp.dateTime = new Date(data.ts[start] * 1000).toISOString();
     pressed('presets', String((end - start + 1) / 6));
     byId('reset').disabled = atBot();
+    dateJump.disabled = false;
     if (!data.four) {
       const historical = archiveView || data.ts[end] < latest.ts.at(-1);
       byId('hist-summary').hidden = !historical;
       byId('hist-range').textContent = utcDate(data.ts[start]) + ' – ' + utcDate(data.ts[end]) + ' UTC';
       byId('hist-forward').disabled = data.ts[end] >= latest.ts.at(-1);
       byId('hist-back').disabled = !!archiveWeeks && data.ts[start] <= archiveWeeks[0].start_ts;
-      dateJump.max = utcDate(latest.ts.at(-1));
-      if (document.activeElement !== dateJump) dateJump.value = utcDate(data.ts[end]);
+      dateJump.textContent = shortDate(data.ts[start]) + ' – ' + shortDate(data.ts[end]);
       pressed('hist-width', String((data.ts[end] - data.ts[start] + BAR) / DAY));
     }
-    byId('pin').hidden = !focused;
+    byId('hide').hidden = byId('pin').hidden = !focused;
     byId('pin').setAttribute('aria-pressed', pinned.has(focus));
     byId('pin').textContent = pinned.has(focus) ? 'Unpin' : 'Pin';
   }
@@ -962,6 +1024,7 @@ function startApp() {
     return row.coin + ' ' + signed(row.curve?.[(cursor ?? end) - start], 2, radarUnit(mode));
   }
 
+  hud.addEventListener('pointerleave', () => { cursor = null; schedule(false); });
   function renderHud() {
     hud.hidden = cursor == null;
     if (hud.hidden) return;
@@ -972,8 +1035,14 @@ function startApp() {
     const current = grid ? (activeTile ?? tiles[0]).view : view;
     const rows = current.top.filter(row => row.coin !== current.focused?.coin);
     if (current.focused) rows.unshift(current.focused);
-    const alt = rows.slice(0, mobile.matches ? 2 : 3).map(altText).join('  ·  ');
-    hud.textContent = [(data.live && cursor === data.ts.length - 1 ? "● Live · " : "") + shortRome(data.ts[cursor]) + ' Rome  ·  BTC ' + change, ohlc, alt].filter(Boolean).join('\n');
+    hud.textContent = [(data.live && cursor === data.ts.length - 1 ? "● Live · " : "") + shortRome(data.ts[cursor]) + ' Rome  ·  BTC ' + change, ohlc].join('\n') + '\n';
+    for (const row of rows.slice(0, mobile.matches ? 2 : 3)) {
+      const button = document.createElement('button');
+      button.textContent = '×';
+      button.setAttribute('aria-label', 'Hide ' + row.coin);
+      button.onclick = () => toggleHidden(row.coin);
+      hud.append(altText(row) + ' ', button, '  ');
+    }
     hud.classList.toggle('flip', cursor < (start + end) / 2);
   }
 
@@ -1188,12 +1257,120 @@ function startApp() {
   byId('inspect-15m').addEventListener('click', () => {
     if (data?.four) navigateHistory(data.ts[end], 3 * DAY - BAR);
   });
-  dateJump.addEventListener('focus', () => {
-    if (latest) archiveIndex().catch(() => showStatus('History unavailable. Try again.', true));
+  const calendar = byId('calendar'), from = byId('from'), to = byId('to');
+  const shortDate = ts => new Date(ts * 1000).toLocaleDateString('en-GB', {
+    day: 'numeric', month: 'short', timeZone: 'UTC',
   });
-  dateJump.addEventListener('change', () => {
-    if (dateJump.value && data) navigateHistory(dateJump.valueAsNumber / 1000 + DAY - BAR, data.ts[end] - data.ts[start]);
-  });
+  const parseDay = value => {
+    const ts = Date.parse(value + 'T00:00:00Z') / 1000;
+    return Number.isFinite(ts) && utcDate(ts) === value ? ts : NaN;
+  };
+  let archiveMin, month, choosingEnd;
+  function positionCalendar() {
+    const rect = dateJump.getBoundingClientRect();
+    const bottom = Math.min(innerHeight - 8, rect.top - 6);
+    calendar.style.bottom = innerHeight - bottom + 'px';
+    calendar.style.maxHeight = Math.max(0, bottom - 8) + 'px';
+    calendar.style.left = clamp(rect.left, 8, innerWidth - calendar.offsetWidth - 8) + 'px';
+  }
+  window.addEventListener('resize', positionCalendar);
+  function paintCalendar() {
+    const first = utcDate(archiveMin), last = utcDate(latest.ts.at(-1));
+    const a = parseDay(from.value), b = parseDay(to.value);
+    const valid = a <= b && from.value >= first && to.value <= last;
+    const long = valid && b - a >= 30 * DAY;
+    byId('apply').disabled = !valid;
+    byId('switch-four').hidden = !long;
+    byId('hint').textContent = long ? '15m limit · last 30 days' : !valid ? first + ' – ' + last :
+      choosingEnd ? 'Choose end date' : 'Choose start date';
+    byId('month').textContent = month.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const key = month.toISOString().slice(0, 7);
+    byId('prev').disabled = key <= first.slice(0, 7);
+    byId('next').disabled = key >= last.slice(0, 7);
+    const days = byId('days');
+    days.replaceChildren();
+    for (const name of ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']) {
+      const span = document.createElement('span');
+      span.textContent = name;
+      days.append(span);
+    }
+    for (let i = 0; i < 31; i++) {
+      const date = utcDate(month.getTime() / 1000 + i * DAY);
+      if (!date.startsWith(key)) break;
+      const button = document.createElement('button');
+      if (!i) button.style.gridColumnStart = (month.getUTCDay() + 6) % 7 + 1;
+      button.textContent = i + 1;
+      button.title = date;
+      button.disabled = date < first || date > last;
+      button.setAttribute('aria-pressed', date === from.value || date === to.value);
+      if (date > from.value && date < to.value) button.className = 'within';
+      button.onclick = () => {
+        if (!choosingEnd || date < from.value) {
+          from.value = to.value = date;
+          choosingEnd = true;
+        } else {
+          to.value = date;
+          choosingEnd = false;
+        }
+        paintCalendar();
+      };
+      days.append(button);
+    }
+    positionCalendar();
+  }
+  function showMonth(date) {
+    month = new Date(date.slice(0, 7) + '-01T00:00:00Z');
+    paintCalendar();
+  }
+  calendar.ontoggle = async event => {
+    if (event.newState !== 'open') return;
+    calendar.inert = true;
+    positionCalendar();
+    try {
+      await archiveIndex();
+      calendar.inert = false;
+      if (!calendar.matches(':popover-open')) return;
+      from.value = utcDate(data.ts[start]);
+      to.value = utcDate(data.ts[end]);
+      choosingEnd = false;
+      showMonth(to.value);
+    } catch {
+      calendar.hidePopover();
+      showStatus('History unavailable. Try again.', true);
+    }
+  };
+  for (const [id, delta] of [['prev', -1], ['next', 1]]) {
+    byId(id).onclick = () => {
+      month.setUTCMonth(month.getUTCMonth() + delta);
+      paintCalendar();
+    };
+  }
+  for (const input of [from, to]) {
+    input.oninput = () => {
+      choosingEnd = false;
+      const ts = parseDay(input.value);
+      if (Number.isFinite(ts)) showMonth(utcDate(clamp(ts, archiveMin, latest.ts.at(-1))));
+      else paintCalendar();
+    };
+    input.onkeydown = event => {
+      if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      event.preventDefault();
+      const ts = parseDay(input.value);
+      if (!Number.isFinite(ts)) return;
+      input.value = utcDate(clamp(ts + (event.key === 'ArrowUp' ? DAY : -DAY), archiveMin, latest.ts.at(-1)));
+      input.oninput();
+    };
+  }
+  byId('apply').onclick = () => {
+    const right = Math.min(parseDay(to.value) + DAY - BAR, latest.ts.at(-1));
+    const left = Math.max(parseDay(from.value), archiveMin, parseDay(to.value) - 29 * DAY);
+    calendar.hidePopover();
+    navigateHistory(right, right - left);
+  };
+  byId('switch-four').onclick = () => {
+    calendar.hidePopover();
+    byId('timeframe').querySelector('[data-value="4h"]').click();
+  };
 
   async function load() {
     if (refresh.disabled) return;
@@ -1420,10 +1597,20 @@ function startApp() {
       schedule(false);
     }
     canvas.addEventListener('pointerleave', () => {
-      if (!pointers.size) clearCursor();
+      if (canvas === alts && view) view.hover = '';
+      if (!pointers.size && !hud.contains(event.relatedTarget)) clearCursor();
     });
-    canvas.addEventListener('blur', clearCursor);
-    canvas.addEventListener('contextmenu', event => event.preventDefault());
+    canvas.addEventListener('blur', event => { if (!hud.contains(event.relatedTarget)) clearCursor(); });
+    const model = () => tile ? tile.view : canvas === alts ? view : null;
+    const labelAt = event => {
+      const current = model();
+      return localX(event) >= current?.hit?.right
+        ? tickerAt(current, localX(event), event.clientY - canvas.getBoundingClientRect().top) : '';
+    };
+    canvas.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      toggleHidden(labelAt(event));
+    });
     function fraction(x) {
       const { left, right } = bounds();
       const pitch = (right - left) / (end - start + 1);
@@ -1452,6 +1639,18 @@ function startApp() {
         return;
       }
       beginDrag(x, event.clientY);
+      const current = model();
+      const coin = labelAt(event);
+      if (coin && (coin === current.hover || coin === focus || pinned.has(coin)) &&
+          x >= current.hit.right + Math.min(47, canvas.clientWidth - current.hit.right - 15) &&
+          x <= current.hit.right + 60) {
+        drag.remove = coin;
+      }
+      if (canvas === alts && current?.hit && (event.shiftKey || x >= current.hit.right)) {
+        drag.domain = current.hit;
+        drag.verticalPan = x < current.hit.right;
+        return;
+      }
       if (event.pointerType === 'mouse') inspect(x);
       else holdTimer = setTimeout(() => {
         drag.hold = true;
@@ -1462,7 +1661,10 @@ function startApp() {
       if (!ready()) return;
       const x = localX(event);
       if (!pointers.has(event.pointerId)) {
-        if (!pointers.size && event.pointerType === 'mouse') inspect(x);
+        if (!pointers.size && event.pointerType === 'mouse') {
+          if (model()) model().hover = labelAt(event);
+          inspect(x);
+        }
         return;
       }
       pointers.set(event.pointerId, x);
@@ -1472,6 +1674,15 @@ function startApp() {
         return;
       }
       const dx = x - drag.x;
+      if (drag.domain) {
+        const dy = event.clientY - drag.y;
+        if (drag.pan || Math.abs(dy) >= 4) {
+          drag.pan = true;
+          cursor = null;
+          setY(adjustY(drag.domain, dy, drag.domain.height, drag.verticalPan));
+        }
+        return;
+      }
       if (drag.hold && pointers.size === 1) inspect(x);
       else if (drag.pan || Math.hypot(dx, event.clientY - drag.y) >= 6) {
         clearTimeout(holdTimer);
@@ -1492,13 +1703,19 @@ function startApp() {
       else if (isSkew || drag.hold || event.type !== 'pointerup') clearCursor();
       else if (!drag.pan) {
         const x = localX(event), y = event.clientY - canvas.getBoundingClientRect().top;
+        if (drag.remove) {
+          tileGesture?.clear();
+          toggleHidden(drag.remove);
+          return;
+        }
         if (tile) {
           clearCursor();
           return;
         }
         if (tap && event.timeStamp - tap.time < 320 && Math.hypot(x - tap.x, y - tap.y) < 24) {
           tap = null;
-          reset();
+          if (canvas === alts && x >= bounds().right) setY(null);
+          else reset();
           return;
         }
         tap = { time: event.timeStamp, x, y };
@@ -1508,8 +1725,9 @@ function startApp() {
       }
     }
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(type, release);
-    canvas.addEventListener('dblclick', () => {
-      if (!tile && !isSkew && data) reset();
+    canvas.addEventListener('dblclick', event => {
+      if (canvas === alts && localX(event) >= bounds().right) setY(null);
+      else if (!tile && !isSkew && data) reset();
     });
     canvas.addEventListener('wheel', event => {
       if (isSkew || !data) return;
@@ -1661,7 +1879,7 @@ function startApp() {
     const target = Number(params.get('ts'));
     if (Number.isSafeInteger(target) && target > 0) {
       const days = Number(params.get('win'));
-      const span = (Math.round(clamp(days > 0 ? days : 3, 1 / 48, 84) * 96) - 1) * BAR;
+      const span = (Math.round(clamp(days > 0 ? days : 3, 1 / 48, 30) * 96) - 1) * BAR;
       deepLink = { target, span };
     }
     switchTab(deepLink ? 'radar' : route.tab);

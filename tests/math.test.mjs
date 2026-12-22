@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  setGroups, stitchFour, stitchHistory, fourFactors, GROUPS, anchorCommand, botViewport, chartSeries, computeRadar, factorIndex,
+  adjustY, altBounds, retainY, setGroups, stitchFour, stitchHistory, fourFactors, GROUPS, anchorCommand, botViewport, chartSeries, computeRadar, factorIndex,
   btcReference, clampGridBtcRatio, isDoubleTap, decodeSkew, groupOf, parseStart, placeLabels, priceBounds, skewValue, validate, vrs,
 } from '../app.js';
 
@@ -438,4 +438,51 @@ test('archive-only overview excludes a disjoint live feed while retaining live m
   assert.deepEqual(archived.ts, [0, 900]);
   assert.deepEqual(archived.factor_ts, [0]);
   assert.deepEqual(archived.coins.ALT.badges, ['test']);
+});
+
+for (const [days, weeks] of [[14, 3], [30, 5]]) {
+  test(days + 'D stitch deduplicates overlapping weeks and aligns ordered factors', () => {
+    const shards = Array.from({ length: weeks }, (_, w) => {
+      const times = Array.from({ length: 673 }, (_, i) => (w * 672 + i) * 900);
+      const factors = times.filter((_, i) => i % 24 === 0);
+      return historyFixture(times, factors, times, factors);
+    });
+    const data = stitchHistory(shards.reverse(), shards[0], false);
+    assert.equal(data.ts.length, weeks * 672 + 1);
+    assert.equal(data.ts.slice(96, 96 + days * 96).length, days * 96);
+    assert.deepEqual(data.coins.ALT.closes, data.ts);
+    assert.equal(data.factor_ts.length, weeks * 28 + 1);
+    assert.ok(data.factor_ts.every((t, i) => t === i * 21600));
+    assert.deepEqual(data.coins.ALT.beta, data.factor_ts);
+  });
+}
+
+test('hidden extreme leaves rankings and auto bounds while BTC stays', () => {
+  const data = historyFixture([0, 900], [0], [100, 102], [1]);
+  data.coins.SPIKE = { ...data.coins.ALT, closes: [100, 900] };
+  const full = computeRadar(data, 0, 'raw');
+  const visible = computeRadar(data, 0, 'raw', { hidden: new Set(['SPIKE', 'BTC']) });
+  assert.equal(visible.benchmark.coin, 'BTC');
+  for (const rows of [visible.top, visible.bottom, visible.rows]) {
+    assert.deepEqual(rows.map(row => row.coin), ['ALT']);
+  }
+  assert.ok(altBounds(visible.rows).max < altBounds(full.rows).max / 10);
+});
+
+test('manual zoom preserves midpoint and pan preserves span', () => {
+  const domain = { min: -4, max: 6 };
+  const zoom = adjustY(domain, -150, 200, false);
+  closeTo(zoom.min + zoom.max, 2);
+  closeTo(zoom.max - zoom.min, 10 / Math.E);
+  closeTo(adjustY(zoom, 150, 200, false).max, 6);
+  assert.deepEqual(adjustY(domain, 40, 200, true), { min: -2, max: 8 });
+});
+
+test('manual bounds reset on mode, timeframe, group or layout change', () => {
+  const domain = { min: -4, max: 6 };
+  const key = 'raw/false/All/false';
+  assert.equal(retainY(domain, key, key), domain);
+  for (const next of ['vol/false/All/false', 'raw/true/All/false', 'raw/false/AI/false', 'raw/false/All/true']) {
+    assert.equal(retainY(domain, key, next), null);
+  }
 });
