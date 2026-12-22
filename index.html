@@ -7,9 +7,9 @@
   <title>Crypto Radar</title>
   <link rel="icon" href="data:,">
   <link rel="preconnect" href="https://telegram.org">
-  <link rel="stylesheet" href="./style.css?v=5c85ca45f140">
+  <link rel="stylesheet" href="./style.css?v=hist-1">
   <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script type="module" src="./app.js?v=27ce9a580821"></script>
+  <script type="module" src="./app.js?v=hist-1"></script>
 </head>
 <body>
   <main>
@@ -60,7 +60,26 @@
       <div id="presets" class="segmented" role="group" aria-label="Zoom" hidden>
         <button data-value="14">14D</button><button data-value="30">30D</button><button data-value="60">60D</button>
       </div>
+      <button id="inspect-15m" hidden>Inspect 15m</button>
       <small id="live" hidden>● Live</small>
+    </div>
+    <div id="hist-nav" aria-label="15m history">
+      <div class="hist-controls">
+        <div id="hist-width" class="segmented" role="group" aria-label="15m horizon">
+          <button data-value="2">2D</button><button data-value="3">3D</button>
+          <button data-value="5">5D</button><button data-value="7">7D</button>
+        </div>
+        <div class="segmented" role="group" aria-label="Step history">
+          <button id="hist-back" aria-label="Previous half-window">◀</button>
+          <button id="hist-forward" aria-label="Next half-window" disabled>▶</button>
+        </div>
+        <input id="hist-date" type="date" aria-label="Jump to UTC date">
+      </div>
+      <div id="hist-summary" hidden>
+        <small class="hist-pill">HIST</small>
+        <span id="hist-range" aria-live="polite"></span>
+        <button id="hist-live">Live ↺</button>
+      </div>
     </div>
     <section id="panes" aria-label="Synchronized radar charts">
       <canvas id="alts" tabindex="0" aria-label="Alt performance. Left and right move the crosshair. Up and down select a ticker.">Alt performance chart</canvas>

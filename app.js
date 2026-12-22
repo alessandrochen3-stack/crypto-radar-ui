@@ -1,4 +1,7 @@
 const DAY = 86400;
+const BAR = 900;
+const HIST_BASE = 'https://alessandrochen3-stack.github.io/crypto-radar-hist/hist_15m';
+const utcDate = ts => new Date(ts * 1000).toISOString().slice(0, 10);
 const ROME = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Europe/Rome', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -82,6 +85,33 @@ export function stitchFour(history, latest) {
   return { ...latest, ts, btc_ohlc, coins, four: true, live };
 }
 
+export function stitchHistory(shards, latest, includeLatest = true) {
+  const sources = includeLatest ? [...shards, latest] : shards;
+  function merge(key) {
+    const rows = new Map();
+    for (const source of sources) {
+      source[key].forEach((time, index) => rows.set(time, { time, source, index }));
+    }
+    return [...rows.values()].sort((a, b) => a.time - b.time);
+  }
+  const bars = merge('ts');
+  const factors = merge('factor_ts');
+  const symbols = new Set([...shards, latest].flatMap(source => Object.keys(source.coins)));
+  const coins = {};
+  for (const symbol of symbols) {
+    const meta = latest.coins[symbol] ?? shards.find(shard => shard.coins[symbol]).coins[symbol];
+    const aligned = (rows, key) => rows.map(({ source, index }) => source.coins[symbol]?.[key]?.[index] ?? null);
+    coins[symbol] = { ...meta, closes: aligned(bars, 'closes') };
+    for (const key of ['beta', 's_tot', 's_res']) coins[symbol][key] = aligned(factors, key);
+  }
+  return {
+    ...latest, coins, ts: bars.map(row => row.time),
+    btc_ohlc: bars.map(({ source, index }) => source.btc_ohlc?.[index] ??
+      Array(4).fill(source.coins.BTC.closes[index])),
+    factor_ts: factors.map(row => row.time),
+  };
+}
+
 function dailySigma(values, barsPerDay) {
   const median = a => {
     a.sort((x, y) => x - y);
@@ -130,7 +160,7 @@ export function btcReference(data, start, end, mode, prices = btcCloses(data)) {
     const barsPerDay = candlesPerDay(data);
     const factor = data.four ? -1 : factorIndex(data.factor_ts, data.ts[start]);
     let daily = data.factor_ts[factor] <= data.ts[start] ? data.coins.BTC.s_tot?.[factor] : null;
-    if (!positive(daily)) {
+    if (!positive(daily) && !data.historical) {
       const count = Math.min(7 * barsPerDay, prices.length - 1);
       const returns = logReturns(prices, start, count);
       daily = returns.length ? dailySigma(returns, barsPerDay) : null;
@@ -175,7 +205,7 @@ export function computeRadar(data, i0, mode, {
     const [beta, total, residual] = data.four && mode !== 'raw'
       ? fourFactors(btc, c, i0)
       : lagged ? [meta.beta[k], meta.s_tot[k], meta.s_res[k]] : [null, null, null];
-    const stale = meta.stale || !positive(start) || (mode === 'vol' && !positive(total)) ||
+    const stale = (!data.historical && meta.stale) || !positive(start) || (mode === 'vol' && !positive(total)) ||
       (residualize && (!Number.isFinite(beta) || !positive(btc[i0]))) ||
       (mode === 'betaVol' && !positive(residual));
     const raw = rawReturn(c[last], start);
@@ -402,7 +432,8 @@ function drawPane(canvas, isBtc, view) {
   const { min, max } = isBtc ? priceBounds(bars, btcPrices, start, end) : altBounds(series, reference);
   const y = value => bottom - (value - min) / (max - min) * (bottom - top);
   const unit = radarUnit(mode);
-  const live = btcPrices.at(-1);
+  const markIndex = data.historical ? end : btcPrices.length - 1;
+  const live = btcPrices[markIndex];
   const liveY = clamp(y(live), top, bottom);
   const grid = '#222a39';
   ctx.fillStyle = '#131925';
@@ -484,7 +515,7 @@ function drawPane(canvas, isBtc, view) {
     const arrow = live > max ? '↑' : live < min ? '↓' : '';
     const price = btcPrices[cursor ?? end];
     const change = signed(rawReturn(price, btcPrices[start]), 1, '%');
-    const up = live >= (bars?.at(-1)[0] ?? btcPrices.at(-2));
+    const up = live >= (bars?.[markIndex]?.[0] ?? btcPrices[markIndex - 1]);
     ctx.font = '600 11px system-ui, sans-serif';
     badge(ctx, arrow + priceText(live), right + 2, liveY, width - right - 5, up ? '#26a69a' : '#ef5350', '#090f18');
     ctx.textAlign = 'left';
@@ -688,6 +719,110 @@ function startApp() {
     // Storage can be unavailable in embedded browsers.
   }
   let start = 0, end = 0;
+  let indexRequest, archiveWeeks, archiveView = false, historyRequest = 0, deepLink;
+  const shards = new Map();
+  const dateJump = byId('hist-date');
+
+  async function archiveIndex() {
+    indexRequest ??= fetch(HIST_BASE + '/index.json', { cache: 'no-cache' })
+      .then(async response => {
+        if (!response.ok) throw new Error('Archive index unavailable');
+        const index = await response.json();
+        if (index.schema_version !== 1 || !Array.isArray(index.weeks) || !index.weeks.length ||
+            !index.weeks.every(({ id, start_ts, end_ts }) => /^\d{4}-W\d{2}$/.test(id) &&
+              Number.isSafeInteger(start_ts) && Number.isSafeInteger(end_ts) && end_ts - start_ts === 671 * BAR)) {
+          throw new Error('Invalid archive index');
+        }
+        archiveWeeks = index.weeks.slice().sort((a, b) => a.start_ts - b.start_ts);
+        dateJump.min = utcDate(archiveWeeks[0].start_ts);
+        return archiveWeeks;
+      }).catch(error => {
+        indexRequest = null;
+        throw error;
+      });
+    return indexRequest;
+  }
+
+  async function loadShard(week) {
+    if (!shards.has(week.id)) {
+      const response = await fetch(HIST_BASE + '/' + week.id + '.json');
+      if (!response.ok) throw new Error('Archive week unavailable');
+      const shard = await response.json();
+      if (shard.schema_version !== 1 || shard.week !== week.id || shard.ts?.length !== 672 ||
+          !shard.ts.every((time, i) => time === week.start_ts + i * BAR) ||
+          shard.btc_ohlc?.length !== 672 || !shard.coins?.BTC || !Array.isArray(shard.factor_ts) ||
+          !Object.values(shard.coins).every(row => row.closes?.length === 672 &&
+            ['beta', 's_tot', 's_res'].every(key => row[key]?.length === shard.factor_ts.length))) {
+        throw new Error('Invalid archive week');
+      }
+      shards.set(week.id, shard);
+    }
+    return shards.get(week.id);
+  }
+
+  function showLive(keepWidth = false) {
+    const span = keepWidth && data && !data.four ? data.ts[end] - data.ts[start] : null;
+    ++historyRequest;
+    archiveView = false;
+    timeframe(false);
+    if (span !== null) {
+      const last = data.ts.length - 1;
+      setRange(atOrBefore(data.ts, data.ts[last] - span), last);
+    }
+  }
+
+  async function navigateHistory(right, span) {
+    if (!latest) return;
+    const request = ++historyRequest;
+    showStatus('Loading history…');
+    try {
+      const weeks = await archiveIndex();
+      const last = latest.ts.at(-1);
+      const first = Math.min(weeks[0].start_ts, latest.ts[0]);
+      const minimum = Math.min(first + span, last);
+      right = clamp(right, minimum, last);
+      let left = Math.max(first, right - span);
+      // Snap weekends still awaiting publication to the closest covered window.
+      const lastArchived = weeks.at(-1).end_ts;
+      if (right < latest.ts[0] && right > lastArchived) {
+        right = Math.max(minimum, lastArchived);
+        left = Math.max(first, right - span);
+      }
+      const selected = weeks.filter(week => week.start_ts <= right && week.end_ts >= left - 21600);
+      const loaded = await Promise.all(selected.map(loadShard));
+      if (request !== historyRequest) return;
+      archiveView = right < last || left < latest.ts[0];
+      wantFour = false;
+      const overlapsLive = right >= latest.ts[0] && left <= latest.ts.at(-1);
+      data = loaded.length ? stitchHistory(loaded, latest, overlapsLive) : latest;
+      data = { ...data, historical: archiveView };
+      syncTimeframe();
+      const rightIndex = atOrBefore(data.ts, right);
+      const before = atOrBefore(data.ts, left);
+      const leftIndex = before < rightIndex && data.ts[before] < left ? before + 1 : before;
+      setRange(leftIndex, rightIndex);
+      if (tab === 'radar') showStatus('');
+    } catch {
+      if (request === historyRequest && tab === 'radar') showStatus('History unavailable. Try again.', true);
+    }
+  }
+
+  function showPreset(days) {
+    if (!data || !latest) return;
+    const span = (days * 96 - 1) * BAR;
+    const right = data.ts[end];
+    if (archiveView || right - span < latest.ts[0]) navigateHistory(right, span);
+    else setRange(atOrBefore(data.ts, right - span), end);
+  }
+
+  function stepHistory(direction) {
+    if (!data || data.four) return;
+    const span = data.ts[end] - data.ts[start];
+    const step = Math.max(BAR, Math.round(span / (2 * BAR)) * BAR);
+    const right = data.ts[end] + direction * step;
+    if (right >= latest.ts.at(-1) && latest.ts.at(-1) - span >= latest.ts[0]) showLive(true);
+    else navigateHistory(right, span);
+  }
 
   function showStatus(message, temporary = false) {
     clearTimeout(statusTimer);
@@ -704,7 +839,7 @@ function startApp() {
 
   function atBot() {
     const bot = botViewport(data);
-    return start === bot.start && end === bot.end;
+    return !archiveView && start === bot.start && end === bot.end;
   }
 
   function reset() {
@@ -799,6 +934,16 @@ function startApp() {
     stamp.dateTime = new Date(data.ts[start] * 1000).toISOString();
     pressed('presets', String((end - start + 1) / 6));
     byId('reset').disabled = atBot();
+    if (!data.four) {
+      const historical = archiveView || data.ts[end] < latest.ts.at(-1);
+      byId('hist-summary').hidden = !historical;
+      byId('hist-range').textContent = utcDate(data.ts[start]) + ' – ' + utcDate(data.ts[end]) + ' UTC';
+      byId('hist-forward').disabled = data.ts[end] >= latest.ts.at(-1);
+      byId('hist-back').disabled = !!archiveWeeks && data.ts[start] <= archiveWeeks[0].start_ts;
+      dateJump.max = utcDate(latest.ts.at(-1));
+      if (document.activeElement !== dateJump) dateJump.value = utcDate(data.ts[end]);
+      pressed('hist-width', String((data.ts[end] - data.ts[start] + BAR) / DAY));
+    }
     byId('pin').hidden = !focused;
     byId('pin').setAttribute('aria-pressed', pinned.has(focus));
     byId('pin').textContent = pinned.has(focus) ? 'Unpin' : 'Pin';
@@ -883,7 +1028,7 @@ function startApp() {
     if (tab === 'skew') loadSkew();
     else {
       if (data) renderGroups();
-      if (!data || Date.now() / 1000 - data.generated_at_s >= 900) load();
+      if (!latest || Date.now() / 1000 - latest.generated_at_s >= 900) load();
     }
     schedule();
   }
@@ -979,6 +1124,16 @@ function startApp() {
     byId('freshness').classList.toggle('late', minutes > 20);
   }
 
+  function syncTimeframe() {
+    pressed('timeframe', data.four ? '4h' : '15m');
+    byId('presets').hidden = !data.four;
+    byId('inspect-15m').hidden = !data.four;
+    byId('hist-nav').hidden = !!data.four;
+    byId('live').hidden = !data.live;
+    btcPrices = btcCloses(data);
+    drawOverview(overview, btcPrices);
+  }
+
   async function timeframe(four, refreshing = false) {
     wantFour = four;
     if (!latest) return;
@@ -1009,20 +1164,36 @@ function startApp() {
       }
     }
     if (!wantFour) data = latest;
-    pressed('timeframe', wantFour ? '4h' : '15m');
-    byId('presets').hidden = !wantFour;
-    byId('live').hidden = !data.live;
-    btcPrices = btcCloses(data);
+    syncTimeframe();
     if (!refreshing) reset();
-    drawOverview(overview, btcPrices);
     if (tab === 'radar') showStatus(message);
   }
 
   byId('timeframe').addEventListener('click', event => {
     const button = event.target.closest('button');
-    if (button) timeframe(button.dataset.value === '4h');
+    if (!button) return;
+    if (button.dataset.value === '15m') showLive();
+    else {
+      ++historyRequest;
+      archiveView = false;
+      timeframe(true);
+    }
   });
   select('presets', days => setRange(data.ts.length - Number(days) * 6, data.ts.length - 1));
+
+  select('hist-width', showPreset);
+  byId('hist-back').addEventListener('click', () => stepHistory(-1));
+  byId('hist-forward').addEventListener('click', () => stepHistory(1));
+  byId('hist-live').addEventListener('click', () => showLive(true));
+  byId('inspect-15m').addEventListener('click', () => {
+    if (data?.four) navigateHistory(data.ts[end], 3 * DAY - BAR);
+  });
+  dateJump.addEventListener('focus', () => {
+    if (latest) archiveIndex().catch(() => showStatus('History unavailable. Try again.', true));
+  });
+  dateJump.addEventListener('change', () => {
+    if (dateJump.value && data) navigateHistory(dateJump.valueAsNumber / 1000 + DAY - BAR, data.ts[end] - data.ts[start]);
+  });
 
   async function load() {
     if (refresh.disabled) return;
@@ -1032,11 +1203,15 @@ function startApp() {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const next = validate(await response.json());
       const previous = data;
+      if (archiveView && previous) {
+        latest = next;
+        return;
+      }
       const followBot = !previous || atBot();
       latest = next;
       setGroups(next.groups);
       if (wantFour) await timeframe(true, true);
-      else data = next;
+      else { data = next; syncTimeframe(); }
       if (grid && !previous) setGrid(true);
       btcPrices = btcCloses(data);
       symbols = Object.keys(data.coins).filter(coin => coin !== 'BTC').sort();
@@ -1059,6 +1234,11 @@ function startApp() {
       if (tab === 'radar' && !previous?.four) showStatus('');
       freshness();
       drawOverview(overview, btcPrices);
+      if (deepLink) {
+        const { target, span } = deepLink;
+        deepLink = null;
+        navigateHistory(target, span);
+      }
     } catch (error) {
       if (tab === 'radar') showStatus(`Refresh failed (${error.message}).${data ? ' Showing last loaded data.' : ''}`);
       if (!data) byId('freshness').textContent = 'Data unavailable';
@@ -1146,7 +1326,7 @@ function startApp() {
   });
   results.addEventListener('click', event => togglePin(event.target.closest('button')?.dataset.coin));
   byId('pin').addEventListener('click', () => togglePin(focus));
-  byId('reset').addEventListener('click', reset);
+  byId('reset').addEventListener('click', () => archiveView ? showLive() : reset());
   byId('copy').addEventListener('click', () => copy(anchorCommand(data.ts[start])));
   refresh.addEventListener('click', load);
 
@@ -1477,7 +1657,14 @@ function startApp() {
     initTelegram();
     const route = parseStart(window.Telegram?.WebApp?.initDataUnsafe?.start_param, location.search);
     startSymbol = route.symbol;
-    switchTab(route.tab);
+    const params = new URLSearchParams(location.search);
+    const target = Number(params.get('ts'));
+    if (Number.isSafeInteger(target) && target > 0) {
+      const days = Number(params.get('win'));
+      const span = (Math.round(clamp(days > 0 ? days : 3, 1 / 48, 84) * 96) - 1) * BAR;
+      deepLink = { target, span };
+    }
+    switchTab(deepLink ? 'radar' : route.tab);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialize, { once: true });
   else initialize();

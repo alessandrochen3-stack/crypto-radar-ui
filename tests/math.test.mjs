@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  setGroups, stitchFour, fourFactors, GROUPS, anchorCommand, botViewport, chartSeries, computeRadar, factorIndex,
+  setGroups, stitchFour, stitchHistory, fourFactors, GROUPS, anchorCommand, botViewport, chartSeries, computeRadar, factorIndex,
   btcReference, clampGridBtcRatio, isDoubleTap, decodeSkew, groupOf, parseStart, placeLabels, priceBounds, skewValue, validate, vrs,
 } from '../app.js';
 
@@ -380,4 +380,62 @@ test('Double tap requires nearby, timely taps without dragging', () => {
   assert.ok(!isDoubleTap(first, { ...second, x: 21, y: 21 }));
   assert.ok(!isDoubleTap(first, { ...second, dragged: true }));
   assert.ok(!isDoubleTap({ ...first, dragged: true }, second));
+});
+
+function historyFixture(ts, factor_ts, closes, beta, fields = {}) {
+  const row = { closes, beta, s_tot: beta.map(value => value / 10), s_res: beta.map(value => value / 20) };
+  return {
+    ts, factor_ts, btc_ohlc: closes.map(close => [close, close, close, close]),
+    coins: { BTC: row, ALT: { ...row, ...fields } },
+  };
+}
+
+test('history stitches out-of-order shards and deduplicates Monday boundary', () => {
+  const monday = Date.UTC(2026, 11, 21) / 1000;
+  const sunday = historyFixture([monday - 900, monday], [monday - 21600, monday], [100, 101], [1, 2]);
+  const next = historyFixture([monday, monday + 900], [monday], [101, 102], [2]);
+  const live = historyFixture([monday + 1800], [monday], [103], [2]);
+  const stitched = stitchHistory([next, sunday], live);
+  assert.deepEqual(stitched.ts, [monday - 900, monday, monday + 900, monday + 1800]);
+  assert.deepEqual(stitched.coins.ALT.closes, [100, 101, 102, 103]);
+  assert.deepEqual(stitched.btc_ohlc.map(bar => bar[3]), [100, 101, 102, 103]);
+  assert.deepEqual(stitched.factor_ts, [monday - 21600, monday]);
+});
+
+test('overlapping live bars and factors take precedence and preserve metadata', () => {
+  const older = historyFixture([0, 900], [0], [100, 101], [1]);
+  const latest = {
+    ...historyFixture([900, 1800], [0, 1800], [105, 106], [2, 3], { badges: ['test'], derivs: { oi: 5 } }),
+    anchor: { ts: 900 },
+  };
+  const stitched = stitchHistory([older], latest);
+  assert.deepEqual(stitched.coins.ALT.closes, [100, 105, 106]);
+  assert.deepEqual(stitched.btc_ohlc[1], latest.btc_ohlc[0]);
+  assert.deepEqual(stitched.coins.ALT.beta, [2, 3]);
+  assert.deepEqual(stitched.coins.ALT.badges, ['test']);
+  assert.deepEqual(stitched.coins.ALT.derivs, { oi: 5 });
+  assert.equal(stitched.anchor, latest.anchor);
+});
+
+test('history factors stay aligned and select only the grid point known at the anchor', () => {
+  const monday = Date.UTC(2026, 11, 21) / 1000;
+  const old = historyFixture([monday - 900], [monday - 21600], [100], [1]);
+  const next = historyFixture([monday, monday + 900], [monday], [101, 102], [2]);
+  const live = historyFixture([monday + 21600], [monday + 21600], [105], [3]);
+  const stitched = stitchHistory([next, old], live);
+  const from = anchor => coin(computeRadar(stitched, anchor, 'betaVol'));
+  assert.equal(from(0).beta, 1);
+  assert.equal(from(1).beta, 2);
+  assert.equal(from(2).beta, 2);
+  assert.equal(from(2).total, .2);
+  assert.equal(from(2).residual, .1);
+});
+
+test('archive-only overview excludes a disjoint live feed while retaining live metadata', () => {
+  const older = historyFixture([0, 900], [0], [100, 101], [1]);
+  const live = historyFixture([604800], [604800], [106], [3], { badges: ['test'] });
+  const archived = stitchHistory([older], live, false);
+  assert.deepEqual(archived.ts, [0, 900]);
+  assert.deepEqual(archived.factor_ts, [0]);
+  assert.deepEqual(archived.coins.ALT.badges, ['test']);
 });

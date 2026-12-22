@@ -178,3 +178,16 @@ canvas { -webkit-touch-callout: none; }
   #top-n button { min-width: 29px; }
 }
 @media (prefers-reduced-motion: reduce) { dialog[open] { animation: none; } }
+
+main:not(.is-skew) { grid-template-rows: 42px minmax(0, 1fr) 46px 42px auto; }
+#hist-nav { grid-area: 5 / 1 / 6 / -1; padding: 2px 6px 4px; }
+#hist-nav[hidden], #hist-summary[hidden], .is-skew #hist-nav { display: none; }
+.hist-controls, #hist-summary { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+#hist-summary { color: var(--muted); font: 11px var(--mono); }
+.hist-pill { background: var(--surface); color: var(--accent); padding: 2px 5px; border-radius: 4px; }
+#hist-date { color-scheme: dark; background: var(--surface); font-size: 12px; }
+#hist-live, #inspect-15m { color: var(--accent); }
+@media (max-width: 600px) {
+  #hist-nav button { min-width: 0; padding-inline: 5px; }
+  #hist-date { padding-inline: 5px; }
+}
