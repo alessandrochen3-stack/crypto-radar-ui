@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en" translate="no">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#10141e">
+  <title>Crypto Radar</title>
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://telegram.org">
+  <link rel="stylesheet" href="./style.css?v=range-2">
+  <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script type="module" src="./app.js?v=range-2"></script>
+</head>
+<body>
+  <main>
+    <header class="toolbar" aria-label="Chart controls">
+      <nav id="tabs" class="segmented" aria-label="View">
+        <button data-value="radar" aria-pressed="true">Radar</button>
+        <button data-value="skew" aria-pressed="false">Skew</button>
+      </nav>
+      <div id="modes" class="segmented" role="group" aria-label="Normalization">
+        <button data-value="raw" aria-pressed="true">Raw</button>
+        <button data-value="vol" aria-pressed="false">Vol</button>
+        <button data-value="betaVol" aria-pressed="false">β+Vol</button>
+      </div>
+      <div class="anchor">
+        <button id="copy" aria-label="Copy anchor command" title="Copy /anchor for the leftmost bar in Rome" disabled>
+          <time id="stamp">Loading…</time>
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+            <rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M3 11H2V2h9v1"/>
+          </svg>
+          <span>Copy</span>
+        </button>
+        <button id="reset" aria-label="Reset to bot anchor" disabled>↺</button>
+      </div>
+      <div class="actions">
+        <button id="coins" popovertarget="coin-menu">Coins</button>
+        <button id="open-sheet" aria-haspopup="dialog" aria-label="Search and pin symbols">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="10" cy="10" r="7"/><path d="M15 15l6 6" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="baseline" role="group" aria-label="Rolling Z baseline">
+        <span>Baseline</span>
+        <div class="segmented">
+          <button data-value="30" aria-pressed="false">30d</button>
+          <button data-value="60" aria-pressed="false">60d</button>
+        </div>
+      </div>
+    </header>
+    <div id="controls">
+    <div id="layout" class="segmented" role="group" aria-label="Radar layout">
+      <button data-value="single" aria-pressed="true">Single</button>
+      <button data-value="grid" aria-pressed="false">Grid</button>
+    </div>
+      <div id="timeframe" class="segmented" role="group" aria-label="Timeframe">
+        <button data-value="15m" aria-pressed="true">15m</button>
+        <button data-value="4h" aria-pressed="false">4H</button>
+      </div>
+      <div id="presets" class="segmented" role="group" aria-label="Zoom" hidden>
+        <button data-value="14">14D</button><button data-value="30">30D</button><button data-value="60">60D</button>
+      </div>
+      <button id="inspect-15m" hidden>Inspect 15m</button>
+      <small id="live" hidden>● Live</small>
+    </div>
+    <div id="hist-nav" aria-label="15m history">
+      <div class="hist-controls">
+        <div id="hist-width" class="segmented" role="group" aria-label="15m horizon">
+          <button data-value="1">1D</button><button data-value="2">2D</button><button data-value="3">3D</button>
+          <button data-value="5">5D</button><button data-value="7">7D</button><button data-value="14">14D</button><button data-value="30">30D</button>
+        </div>
+        <div class="segmented" role="group" aria-label="Step history">
+          <button id="hist-back" aria-label="Previous half-window">◀</button>
+          <button id="hist-forward" aria-label="Next half-window" disabled>▶</button>
+        </div>
+        <button id="hist-date" popovertarget="calendar" aria-label="Choose UTC range">Range</button>
+      </div>
+      <div id="hist-summary" hidden>
+        <small class="hist-pill">HIST</small>
+        <span id="hist-range" aria-live="polite"></span>
+        <button id="hist-live">Live ↺</button>
+      </div>
+    </div>
+    <section id="panes" aria-label="Synchronized radar charts">
+      <canvas id="alts" tabindex="0" aria-label="Alt performance. Left and right move the crosshair. Up and down select a ticker.">Alt performance chart</canvas>
+      <div id="readout"><button id="auto-y" hidden>Auto Y</button><span id="symbol" aria-live="polite"></span><button id="pin" hidden>Pin</button><button id="hide" hidden aria-label="Hide selected coin">×</button></div>
+      <div id="wall"></div>
+      <div id="splitter" tabindex="0" role="separator" aria-label="Alt pane height" aria-orientation="horizontal"
+        aria-valuemin="40" aria-valuemax="80" aria-valuenow="65" aria-controls="alts btc"><span></span></div>
+      <canvas id="btc" tabindex="0" aria-label="BTC/USDT. Left and right move the crosshair.">Bitcoin price chart</canvas>
+      <div id="hud" hidden></div>
+    </section>
+    <section id="skew" aria-label="BTC risk reversals">
+      <div class="skew-heading">
+        <strong>BTC · RR Skew</strong>
+        <time id="skew-time"></time>
+      </div>
+      <div id="rr-values" class="values"></div>
+      <canvas id="rr" tabindex="0" aria-label="7D and 30D RR skew"></canvas>
+      <div class="skew-heading"><strong>Rolling Z-score</strong><span>±2 Z</span></div>
+      <div id="z-values" class="values"></div>
+      <canvas id="z" tabindex="0" aria-label="7D and 30D rolling Z-scores"></canvas>
+    </section>
+    <nav id="groups" aria-label="Isolate group"></nav>
+    <div id="range" role="group" aria-label="Time range scrubber">
+      <canvas id="overview" aria-hidden="true"></canvas>
+      <div id="selection" data-drag="pan">
+        <button id="range-start" role="slider" data-drag="start" aria-label="Start of visible range"></button>
+        <button id="range-end" role="slider" data-drag="end" aria-label="End of visible range"></button>
+      </div>
+    </div>
+    <p id="status" role="status" aria-live="polite" hidden></p>
+  </main>
+  <section id="coin-menu" popover aria-label="Coin visibility">
+    <button id="show-all">Show All</button>
+    <div id="coin-list"></div>
+  </section>
+  <section id="calendar" popover aria-label="UTC date range">
+    <div class="month"><button id="prev" aria-label="Previous month">◀</button><strong id="month"></strong><button id="next" aria-label="Next month">▶</button></div>
+    <div id="days"></div>
+    <div class="dates">
+      <label>From · UTC<input id="from" maxlength="10" placeholder="YYYY-MM-DD"></label>
+      <label>To · UTC<input id="to" maxlength="10" placeholder="YYYY-MM-DD"></label>
+    </div>
+    <div class="month"><small id="hint" aria-live="polite"></small><button id="switch-four" hidden>Switch to 4H</button><button id="apply">Apply</button></div>
+  </section>
+  <dialog id="sheet" aria-labelledby="sheet-title">
+    <div class="sheet-row">
+      <h1 id="sheet-title">Search &amp; Pin</h1>
+      <span id="freshness">Loading…</span>
+      <button id="refresh" aria-label="Refresh data">↻</button>
+      <button id="close-sheet" aria-label="Close search">×</button>
+    </div>
+    <input id="search" name="symbol" type="search" aria-label="Search ticker" placeholder="Search tickers, e.g. SOL…" spellcheck="false" autocomplete="off">
+    <div class="sheet-row">
+      <span>Top / Bottom</span>
+      <div id="top-n" class="segmented" role="group" aria-label="Top and bottom count">
+        <button data-value="3" aria-pressed="false">3</button>
+        <button data-value="5" aria-pressed="true">5</button>
+        <button data-value="8" aria-pressed="false">8</button>
+      </div>
+      <button id="clear" disabled>Clear Pins</button>
+    </div>
+    <div id="results"></div>
+  </dialog>
+</body>
+</html>
